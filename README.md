@@ -8,7 +8,7 @@
 
 - [x] 阶段 1：KVM 第一性原理（理论课）— 见 `docs/phase2-minimal-vm.md` 附录自测答案
 - [x] 阶段 2：最小可运行 VM — guest 通过 MMIO 串口打印 Hello，见 `docs/phase2-minimal-vm.md`
-- [ ] 阶段 3：PL011 串口 + GICv3 中断注入
+- [x] 阶段 3：设备模型 + GICv3 中断注入 —— 见 `docs/phase3-devices-and-interrupts.md`（九坑调试档案 + 嵌套 KVM 环境限制定性）
 - [ ] 阶段 4：boot 真实 Linux（FDT + kernel + initrd）
 - [ ] 阶段 5：virtio-mmio 块设备 + 收官
 

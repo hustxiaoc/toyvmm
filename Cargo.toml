@@ -16,3 +16,6 @@ kvm-bindings = "0.14.1"
 # 仅用于 mmap 分配 guest 物理内存（firecracker 用 vm-memory crate，
 # 教学版直接用 libc 更能看清本质：guest 物理内存就是 host 上一块匿名 mmap）。
 libc = "0.2"
+
+# 实验用：kvm-ioctls 传递依赖的 eventfd 封装
+vmm-sys-util = "0.15"

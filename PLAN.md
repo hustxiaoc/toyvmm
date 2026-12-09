@@ -62,18 +62,24 @@
 
 概念锚点：guest 物理地址空间 = 已注册的内存槽 ∪ 未注册区域（MMIO 出口）。
 
-## 阶段 3：设备与中断
+## 阶段 3：设备与中断 ✅ 已完成（2026-12-09，含环境限制定性）
 
-目标：完整 PL011（读也工作，回显键盘输入）；GICv3 初始化；KVM_IRQ_LINE 注入实验。
+产出：`src/{bus,serial,gic}.rs`、`guest/guest_{poll,irq,timer}.bin`、`docs/phase3-devices-and-interrupts.md`（九坑调试档案）、`examples/{gicstate,irqsolo}.rs`（VGIC 观测/注入实验工具）。
+验证：轮询回显全链路工作（实测 MMIO ops 8098 / TX 52）；中断代码路径经 VGIC 寄存器读回逐字节验证正确；投递受本机嵌套 KVM 环境限制——内核 vtimer 直接注入亦无效，已定性留档。回归：阶段 2 guest 结果与阶段 2 完全一致（47 MMIO ops）。
 
-步骤：
+原始步骤记录：
 1. MMIO 总线抽象：[(addr, len, handler)]，MMIO exit 时路由（firecracker 的 bus.rs 就是这个）
 2. PL011 寄存器：DR(0x0), FR(0x18), RSR, CR, IMSC, MIS 等；guest 轮询 RX 可行，中断版放阶段 3 后半
 3. GICv3：vm fd 上 KVM_CREATE_DEVICE(KVM_DEV_TYPE_ARM_VGIC_V3)；KVM_SET_DEVICE_ATTR 设 DIST/REDIST 地址、NR_IRQS；最后 CTRL INIT
 4. 注入：KVM_IRQ_LINE {irq, level}；观察 guest 侧中断处理（汇编里建异常向量表）
-5. 对比实验：ARM 通用 timer(PPI 27) 由内核直接注入 vs PL011 SPI 由用户态注入
+5. 对比实验：ARM 通用 timer(PPI 27) 由内核直接注入 vs PL011 SPI 由用户态注入（已实现为 guest_timer.bin）
 
 ## 阶段 4：boot Linux（收官核心）
+
+> 环境风险（阶段 3 已定性）：本机嵌套 KVM 的 VGIC 投递不工作（内核 timer 注入亦无效）。
+> 影响评估：Linux 的 console 输出（TX 轮询）不受影响；串口键盘输入的中断注入可能不工作
+> （可退化为轮询或仅演示输出）；内核 arch_timer 若依赖 VGIC 则启动日志可能卡住——
+> 遇阻时的排查入口见 docs/phase3-devices-and-interrupts.md §5。
 
 目标：kvm 跑起未修改的 Linux 内核 + busybox initrd，拿到 shell。
 
