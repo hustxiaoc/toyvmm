@@ -1,0 +1,5 @@
+# 项目级 cargo 配置：覆盖全局 ~/.cargo/config.toml 里的
+# target-dir = "build/cargo_target"（那个配置是为 firecracker 主仓库准备的，
+# 会把教学项目的构建产物甩到 firecracker/build/ 里）。这里把产物收回到本项目内。
+[build]
+target-dir = "target"

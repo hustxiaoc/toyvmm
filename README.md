@@ -1,0 +1,41 @@
+# toyvmm
+
+一个**教学用**的极简 VMM（虚拟机监控器）：从第一性原理学习 KVM，逐阶段用 Rust 实现一个基于 KVM 的 microVM。目标平台 aarch64（ARM64 KVM）。
+
+生产级参照实现：firecracker（位于本项目的 `../..`，仅阅读对照，见 `PLAN.md` 各阶段的对照读码指引）。
+
+## 当前进度
+
+- [x] 阶段 1：KVM 第一性原理（理论课）— 见 `docs/phase2-minimal-vm.md` 附录自测答案
+- [x] 阶段 2：最小可运行 VM — guest 通过 MMIO 串口打印 Hello，见 `docs/phase2-minimal-vm.md`
+- [ ] 阶段 3：PL011 串口 + GICv3 中断注入
+- [ ] 阶段 4：boot 真实 Linux（FDT + kernel + initrd）
+- [ ] 阶段 5：virtio-mmio 块设备 + 收官
+
+总路线图：`PLAN.md`。各阶段详细文档：`docs/`。
+
+## 快速开始
+
+要求：Linux aarch64 + `/dev/kvm` 可访问 + Rust 工具链。
+
+```bash
+cargo build            # 构建 VMM
+make -C guest          # 用 gas 汇编 guest 程序
+./target/debug/toyvmm guest/guest.bin
+```
+
+预期看到 guest 从虚拟机里打印：`Hello, KVM! I am a guest running inside a VM.`
+
+## 目录结构
+
+```
+src/main.rs    VMM（逐阶段叠加功能）
+guest/         guest 侧程序（aarch64 汇编 + Makefile → guest.bin）
+docs/          各阶段学习文档（原理 / 步骤 / 实验 / firecracker 对照）
+PLAN.md        学习路线图与进度
+AGENTS.md      本项目的学习与编码约束
+```
+
+## 依赖
+
+`kvm-ioctls`、`kvm-bindings`（与 firecracker 同版本）、`libc`。注释中标注了每个调用对应的底层 KVM ioctl，配合内核文档 `Documentation/virt/kvm/api.rst` 阅读最佳。

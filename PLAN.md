@@ -43,7 +43,10 @@
 3. KVM_EXIT_MMIO 如何产生？为什么访问未注册 GPA 会退到用户态？
 4. x86 的 KVM_SET_REGS 一把梭 vs aarch64 KVM_SET_ONE_REG，反映两套架构什么不同？
 
-## 阶段 2：最小 VM（Hello, KVM!）
+## 阶段 2：最小 VM（Hello, KVM!）✅ 已完成（2026-12-09）
+
+产出：`src/main.rs` + `guest/`、`docs/phase2-minimal-vm.md`（含踩坑记录：KVM_REG_ARM_CORE 的 ID 低 16 位是"字偏移"不是字节偏移）。
+验证：guest 打印 47 次 MMIO 写后通过自定义关机寄存器停机。
 
 目标：~150 行 Rust + 20 行 aarch64 汇编，guest 通过 MMIO 写字符到"串口"。
 
