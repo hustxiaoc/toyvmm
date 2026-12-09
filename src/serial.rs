@@ -24,6 +24,13 @@ use std::collections::VecDeque;
 
 use crate::bus::MmioDevice;
 
+// ---- 设备契约（VMM、FDT、guest 三方共享的地址/中断号约定）----
+/// PL011 的 MMIO 基地址（QEMU virt 惯例地址；KVM 不关心具体值，
+/// 只要 VMM 的 bus、FDT 的 reg、guest 的访问三者一致）。
+pub const PL011_MMIO_BASE: u64 = 0x0900_0000;
+/// PL011 使用的 SPI 中断号（QEMU virt 的 UART 中断号惯例）。
+pub const PL011_SPI: u32 = 33;
+
 // PL011 寄存器偏移（DDI0183）
 const UARTDR_OFFSET: u64 = 0x00;
 const UARTFR_OFFSET: u64 = 0x18;
@@ -102,27 +109,49 @@ impl Pl011 {
     }
 }
 
+/// 把设备待注入的中断电平统一下发给 KVM（KVM_IRQ_LINE）。
+///
+/// 【ARM 特有的编码】KVM_IRQ_LINE 的 irq 字段不是裸中断号，而是：
+///   type << KVM_ARM_IRQ_TYPE_SHIFT | 中断号
+/// 类型：0=CPU(SGI/PPI 到指定 vCPU)、1=SPI、2=PPI。裸传 33 会被内核
+/// 解码成"type=CPU → intid=33 越界"而返回 ENXIO——阶段 3 调试实录。
+/// 对应内核头文件 arch/arm64/include/uapi/asm/kvm.h 的 KVM_ARM_IRQ_SPI() 宏。
+pub fn inject_pending_irqs(
+    vm: &kvm_ioctls::VmFd,
+    serial: &std::rc::Rc<std::cell::RefCell<Pl011>>,
+) -> Result<(), kvm_ioctls::Error> {
+    let mut s = serial.borrow_mut();
+    while let Some((spi, level)) = s.drain_irq_event() {
+        let irq =
+            u32::from(kvm_bindings::KVM_ARM_IRQ_TYPE_SPI) << kvm_bindings::KVM_ARM_IRQ_TYPE_SHIFT | spi;
+        vm.set_irq_line(irq, level)?; // KVM_IRQ_LINE
+        println!("[toyvmm] IRQ SPI{spi} -> {level}");
+    }
+    Ok(())
+}
+
 impl MmioDevice for Pl011 {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         match offset {
             UARTDR_OFFSET => {
-                // 读数据 = 弹出队首；空队列读 0（真实硬件是未定义，教学取 0）
+                // 读数据 = 弹出队首；空队列读 0（真实硬件是未定义，教学取 0）。
+                // 注意按访问宽度填充：Linux 驱动用 32 位 readl，裸 guest 用 ldrb。
                 let b = self.rx.pop_front().unwrap_or(0);
-                if data.len() == 1 {
-                    data[0] = b;
-                }
+                data.fill(0);
+                data[0] = b;
                 // 数据被读走，RX 中断电平可能拉低
                 self.update_irq_level();
             }
             UARTFR_OFFSET => {
-                // TX 永远"空"（发送即完成）；RX 空标志看队列
+                // TX 永远"空"（发送即完成）；RX 空标志看队列。
+                // 同样必须填满整个访问宽度：驱动 readl(FR) 若读到垃圾的
+                // TXFF 位 =1 会死循环等待（本阶段实测踩坑）。
                 let mut fr = FR_TXFE;
                 if self.rx.is_empty() {
                     fr |= FR_RXFE;
                 }
-                if data.len() == 1 {
-                    data[0] = fr;
-                }
+                data.fill(0);
+                data[0] = fr;
             }
             UARTRIS_OFFSET => {
                 let ris: u32 = if self.rx.is_empty() { 0 } else { RXIM };

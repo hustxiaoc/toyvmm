@@ -1,0 +1,300 @@
+//! DTB（Devicetree Blob）生成器 —— 手写版。
+//!
+//! 为什么需要它：Linux 内核不像我们的手写 guest，它"不认识"这台机器。
+//! 启动时内核从 x0 拿到 DTB 物理地址，通过它了解世界：有多少内存、
+//! CPU 怎么启动（PSCI）、中断控制器在哪（GIC）、串口是什么型号、
+//! 命令行参数和 initrd 在哪。QEMU/firecracker 都在用户态生成 DTB。
+//!
+//! DTB 格式（ePAPR / devicetree.org spec，version 17）：
+//!   [fdt_header 40B][mem_rsvmap][structure block][strings block]
+//! 注意：所有整数都是**大端序**（DTB 规范要求）。
+//!
+//! structure block 是 token 流：
+//!   FDT_BEGIN_NODE(1) + 名字(\0结尾, 4字节对齐)
+//!   FDT_END_NODE(2)
+//!   FDT_PROP(3) + u32 len + u32 nameoff + 值(4字节对齐)
+//!   FDT_END(9)
+//! strings block 存属性名（\0 分隔、去重），prop 用 nameoff 引用。
+
+/// FDT token（大端）
+const FDT_BEGIN_NODE: u32 = 1;
+const FDT_END_NODE: u32 = 2;
+const FDT_PROP: u32 = 3;
+const FDT_END: u32 = 9;
+
+pub struct FdtWriter {
+    /// structure block 的 token 流（大端）
+    dt_struct: Vec<u8>,
+    /// 字符串池（属性名，去重）
+    dt_strings: Vec<u8>,
+}
+
+impl FdtWriter {
+    pub fn new() -> Self {
+        FdtWriter {
+            dt_struct: Vec::new(),
+            dt_strings: Vec::new(),
+        }
+    }
+
+    fn push_be32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    /// 填充到 4 字节对齐
+    fn pad4(buf: &mut Vec<u8>) {
+        while buf.len() % 4 != 0 {
+            buf.push(0);
+        }
+    }
+
+    /// 开一个新节点（名字如 "memory@40000000"，根节点用空字符串）
+    pub fn begin_node(&mut self, name: &str) {
+        Self::push_be32(&mut self.dt_struct, FDT_BEGIN_NODE);
+        self.dt_struct.extend_from_slice(name.as_bytes());
+        self.dt_struct.push(0);
+        Self::pad4(&mut self.dt_struct);
+    }
+
+    pub fn end_node(&mut self) {
+        Self::push_be32(&mut self.dt_struct, FDT_END_NODE);
+    }
+
+    /// 属性名入池（去重），返回偏移
+    fn intern(&mut self, s: &str) -> u32 {
+        // 线性查找已存在的同名串（教学版够用；firecracker 的 vm-memory fdt 也是线性）
+        let needle = s.as_bytes().to_vec();
+        let mut off = 0usize;
+        while off < self.dt_strings.len() {
+            let end = self.dt_strings[off..]
+                .iter()
+                .position(|&b| b == 0)
+                .map(|p| off + p)
+                .unwrap_or(self.dt_strings.len());
+            if &self.dt_strings[off..end] == &needle[..] {
+                return off as u32;
+            }
+            off = end + 1;
+        }
+        let ret = self.dt_strings.len() as u32;
+        self.dt_strings.extend_from_slice(&needle);
+        self.dt_strings.push(0);
+        ret
+    }
+
+    /// 任意字节属性
+    pub fn property(&mut self, name: &str, value: &[u8]) {
+        let nameoff = self.intern(name);
+        Self::push_be32(&mut self.dt_struct, FDT_PROP);
+        Self::push_be32(&mut self.dt_struct, value.len() as u32);
+        Self::push_be32(&mut self.dt_struct, nameoff);
+        self.dt_struct.extend_from_slice(value);
+        Self::pad4(&mut self.dt_struct);
+    }
+
+    /// 无值属性（如 interrupt-controller;）
+    pub fn property_null(&mut self, name: &str) {
+        self.property(name, &[]);
+    }
+
+    pub fn property_u32(&mut self, name: &str, v: u32) {
+        self.property(name, &v.to_be_bytes());
+    }
+
+    /// u32 数组（reg / interrupts 等属性用这个，cell 为大端 u32）
+    pub fn property_array_u32(&mut self, name: &str, vals: &[u32]) {
+        let mut buf = Vec::with_capacity(vals.len() * 4);
+        for v in vals {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        self.property(name, &buf);
+    }
+
+    /// 字符串属性（值自带 \0 结尾）
+    pub fn property_string(&mut self, name: &str, s: &str) {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        self.property(name, &v);
+    }
+
+    /// 序列化成完整 DTB 字节流
+    pub fn finish(mut self) -> Vec<u8> {
+        Self::push_be32(&mut self.dt_struct, FDT_END);
+        Self::pad4(&mut self.dt_struct);
+
+        // ---- 组装四个区域 ----
+        let header_size = 40usize;
+        // mem_rsvmap：至少一个 (0,0) 终止项；保留 initrd 区域不需要（内核已用 chosen 传递）
+        let rsv_size = 16usize; // 一个空终止 entry
+        let off_rsv = header_size;
+        let off_struct = off_rsv + rsv_size;
+        let struct_size = self.dt_struct.len();
+        let off_strings = off_struct + struct_size;
+        let strings_size = self.dt_strings.len();
+        let total = off_strings + strings_size;
+
+        let mut out = Vec::with_capacity(total);
+        // header
+        Self::push_be32(&mut out, 0xd00dfeed); // magic
+        Self::push_be32(&mut out, total as u32); // totalsize
+        Self::push_be32(&mut out, off_struct as u32); // off_dt_struct
+        Self::push_be32(&mut out, off_strings as u32); // off_dt_strings
+        Self::push_be32(&mut out, off_rsv as u32); // off_mem_rsvmap
+        Self::push_be32(&mut out, 17); // version
+        Self::push_be32(&mut out, 16); // last_comp_version
+        Self::push_be32(&mut out, 0); // boot_cpuid_phys
+        Self::push_be32(&mut out, strings_size as u32); // size_dt_strings
+        Self::push_be32(&mut out, struct_size as u32); // size_dt_struct
+        // rsvmap（空）
+        out.extend_from_slice(&[0u8; 16]);
+        // struct + strings
+        out.extend_from_slice(&self.dt_struct);
+        out.extend_from_slice(&self.dt_strings);
+        out
+    }
+}
+
+/// 生成 toyvmm 这台虚拟机的完整设备树。
+///
+/// 节点设计对照 firecracker src/vmm/src/arch/aarch64/fdt.rs，教学版最小集：
+///   /            根：地址语义（2 个 cell 表示 64 位地址）
+///   chosen       启动参数、stdout、initrd 范围（内核最依赖的节点）
+///   aliases      serial0 → 控制台设备
+///   memory       物理内存（reg = <起始高32 起始低32 大小高32 大小低32>）
+///   cpus/cpu@0   CPU + PSCI 启动方法
+///   psci         电源标准接口（关机/重启/核启动都靠它）
+///   intc         GICv3 中断控制器（phandle=1，其它节点用 interrupt-parent 引用）
+///   timer        ARM 通用定时器（4 个 PPI）
+///   uart@9000000 PL011 串口（内核 console）
+///   uartclk      固定时钟（pl011 驱动需要时钟源算波特率）
+pub fn build_fdt(
+    mem_start: u64,
+    mem_size: u64,
+    initrd_start: u64,
+    initrd_end: u64,
+    cmdline: &str,
+) -> Vec<u8> {
+    const GIC_PHANDLE: u32 = 2; // 1 留给 uartclk
+    const UART_PHANDLE: u32 = 3;
+    const CLK_PHANDLE: u32 = 1;
+
+    let mut f = FdtWriter::new();
+
+    f.begin_node("");
+    f.property_u32("#address-cells", 2); // 64 位地址需要 2 个 cell
+    f.property_u32("#size-cells", 2);
+    f.property_string("compatible", "toyvmm,toy-virt");
+    f.property_u32("interrupt-parent", GIC_PHANDLE);
+
+    // ---- chosen：内核的"启动配置单" ----
+    f.begin_node("chosen");
+    f.property_string("bootargs", cmdline);
+    f.property_string("stdout-path", "serial0:115200n8");
+    // initrd 范围（64 位物理地址，各 2 个 cell）
+    f.property_array_u32(
+        "linux,initrd-start",
+        &[(initrd_start >> 32) as u32, initrd_start as u32],
+    );
+    f.property_array_u32(
+        "linux,initrd-end",
+        &[(initrd_end >> 32) as u32, initrd_end as u32],
+    );
+    f.end_node();
+
+    // ---- aliases：给设备起人类可读的名字 ----
+    f.begin_node("aliases");
+    f.property_string("serial0", "/uart@9000000");
+    f.end_node();
+
+    // ---- memory ----
+    f.begin_node(&format!("memory@{:x}", mem_start));
+    f.property_string("device_type", "memory");
+    f.property_array_u32(
+        "reg",
+        &[
+            (mem_start >> 32) as u32,
+            mem_start as u32,
+            (mem_size >> 32) as u32,
+            mem_size as u32,
+        ],
+    );
+    f.end_node();
+
+    // ---- cpus ----
+    f.begin_node("cpus");
+    f.property_u32("#address-cells", 1);
+    f.property_u32("#size-cells", 0);
+    f.begin_node("cpu@0");
+    f.property_string("device_type", "cpu");
+    f.property_string("compatible", "arm,armv8");
+    f.property_u32("reg", 0);
+    f.property_string("enable-method", "psci");
+    f.end_node();
+    f.end_node();
+
+    // ---- psci ----
+    f.begin_node("psci");
+    f.property_string("compatible", "arm,psci-0.2");
+    // KVM 对 HVC 和 SMC 两种 conduit 的 PSCI 调用都截获处理；
+    // firecracker 用 "hvc"，照抄（与 firecracker fdt.rs 的 create_psci_node 一致）
+    f.property_string("method", "hvc");
+    f.end_node();
+
+    // ---- GICv3 ----
+    f.begin_node(&format!("intc@{:x}", crate::gic::GICD_BASE));
+    f.property_string("compatible", "arm,gic-v3");
+    f.property_null("interrupt-controller");
+    f.property_u32("#interrupt-cells", 3); // <类型 号 触发方式>
+    f.property_u32("phandle", GIC_PHANDLE);
+    // reg = <GICD 地址+长度>, <GICR 地址+长度>（每个 u64 用 2 个 cell）
+    f.property_array_u32(
+        "reg",
+        &[
+            (crate::gic::GICD_BASE >> 32) as u32,
+            crate::gic::GICD_BASE as u32,
+            0,
+            0x1_0000, // distributor：64 KiB
+            (crate::gic::GICR_BASE >> 32) as u32,
+            crate::gic::GICR_BASE as u32,
+            0,
+            0x2_0000, // redistributor（1 个 vCPU）：2×64 KiB
+        ],
+    );
+    f.end_node();
+
+    // ---- ARM 通用定时器 ----
+    // 4 个 PPI（firecracker fdt.rs 同款：13,14,11,10），触发方式 8=level-low
+    f.begin_node("timer");
+    f.property_string("compatible", "arm,armv8-timer");
+    let mut irqs = Vec::new();
+    for ppi in [13u32, 14, 11, 10] {
+        irqs.extend_from_slice(&[1, ppi, 8]); // 1=PPI, 8=IRQ_TYPE_LEVEL_LOW
+    }
+    f.property_array_u32("interrupts", &irqs);
+    f.end_node();
+
+    // ---- PL011 串口 ----
+    f.begin_node(&format!("uart@{:x}", crate::serial::PL011_MMIO_BASE));
+    f.property_string("compatible", "arm,pl011");
+    f.property_u32("phandle", UART_PHANDLE);
+    f.property_array_u32(
+        "reg",
+        &[0, crate::serial::PL011_MMIO_BASE as u32, 0, 0x1000],
+    );
+    // <0=SPI 33 4=LEVEL_HI>：与我们 VMM 的注入一致（IRQ_TYPE_LEVEL_HIGH=4）
+    f.property_array_u32("interrupts", &[0, crate::serial::PL011_SPI, 4]);
+    f.property_u32("clocks", CLK_PHANDLE);
+    f.property_string("clock-names", "uartclk");
+    f.end_node();
+
+    // ---- 固定时钟（pl011 驱动算波特率要用）----
+    f.begin_node("uartclk");
+    f.property_string("compatible", "fixed-clock");
+    f.property_u32("#clock-cells", 0);
+    f.property_u32("phandle", CLK_PHANDLE);
+    f.property_u32("clock-frequency", 24_000_000); // 24MHz，随意但合法
+    f.end_node();
+
+    f.end_node(); // 根节点结束
+    f.finish()
+}

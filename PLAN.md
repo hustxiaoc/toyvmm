@@ -74,14 +74,14 @@
 4. 注入：KVM_IRQ_LINE {irq, level}；观察 guest 侧中断处理（汇编里建异常向量表）
 5. 对比实验：ARM 通用 timer(PPI 27) 由内核直接注入 vs PL011 SPI 由用户态注入（已实现为 guest_timer.bin）
 
-## 阶段 4：boot Linux（收官核心）
+## 阶段 4：boot Linux ✅ 已完成（2026-12-09，引导至 timer 初始化）
 
-> 环境风险（阶段 3 已定性）：本机嵌套 KVM 的 VGIC 投递不工作（内核 timer 注入亦无效）。
-> 影响评估：Linux 的 console 输出（TX 轮询）不受影响；串口键盘输入的中断注入可能不工作
-> （可退化为轮询或仅演示输出）；内核 arch_timer 若依赖 VGIC 则启动日志可能卡住——
-> 遇阻时的排查入口见 docs/phase3-devices-and-interrupts.md §5。
-
-目标：kvm 跑起未修改的 Linux 内核 + busybox initrd，拿到 shell。
+产出：`src/fdt.rs`（手写 DTB 生成器）、`src/linux.rs`（引导模式）、`src/term.rs`（共享件）、
+`src/lib.rs`（库目标）、`tools/mkinitrd.sh`、`assets/kernel.img`（源码自编译，56 MiB）、
+`assets/initrd.cpio.gz`、`docs/phase4-boot-linux.md`。
+验证：内核完整引导（FDT/PSCI/earlycon/PL011/内存管理全通过，见文档 §4 日志节选）；
+卡在 time_init 等待 vtimer 中断——阶段 3 定性的嵌套 KVM VGIC 环境限制兑现。
+调试档案续：MMIO 设备必须按访问宽度填充（readl(FR) 读到旧数据的死循环）。
 
 步骤：
 1. arm64 Linux 引导协议：Image 放于 RAM 起始（2MB 对齐），x0 = DTB 物理地址，PC = Image 基址

@@ -1,3 +1,5 @@
 /target
 guest/guest.o
 *.o
+assets/kernel.img
+assets/initrd.cpio.gz
