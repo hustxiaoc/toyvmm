@@ -1,0 +1,93 @@
+# KVM 学习路线图：从第一性原理到 Rust microVM
+
+环境基线（2026-12-09 确认）：
+- 机器：Linux aarch64（lima-firecracker 虚拟机），内核 7.0
+- `/dev/kvm` 存在且当前用户在 `kvm` 组 → 可直接运行
+- Rust 1.99.1（rustup 装在 ~/.cargo），gcc 可用
+- firecracker 源码：`/Users/bytedance/firecracker`（位于本项目的 `../..`，仅作阅读参照）
+- crates.io 网络可达，使用 firecracker 同款 kvm-ioctls 0.25 / kvm-bindings 0.14
+
+注意：本机是 ARM64 host，所有代码针对 **aarch64 KVM**。与 x86 的差异在每个阶段单独标注。
+
+## 教学法
+
+每个阶段四步：
+1. 原理（从问题推导，不背书）
+2. 动手（在本仓库 `src/` 里写代码，逐阶段叠加）
+3. 读码（对照 firecracker 生产实现）
+4. 自测（能回答自测问题才算过）
+
+## 阶段总览
+
+| 阶段 | 主题 | 里程碑产出 | firecracker 源码对照 |
+|---|---|---|---|
+| 1 | 虚拟化第一性原理 + KVM API 模型 | 画出 fd/ioctl 模型图，答出自测题 | `src/vmm/src/vstate/kvm.rs` `vm.rs` `vcpu.rs` |
+| 2 | 最小 VM：内存 + vCPU + MMIO 出口 | guest 汇编打印 "Hello, KVM!" | `vstate/vcpu.rs` 的 run 循环；`devices/legacy/serial.rs` |
+| 3 | 设备模型：PL011 串口 + GICv3 | 双向交互串口、中断注入实验 | `arch/aarch64/gic/` `vstate/bus.rs` |
+| 4 | 引导真实 Linux：FDT + kernel + initrd | **boot 出 Linux shell（最终目标核心）** | `arch/aarch64/fdt.rs` `layout.rs` `builder.rs` |
+| 5 | virtio-mmio 块设备 + 收官 | 可挂载 rootfs 的完整 microVM + 架构总结 | `devices/virtio/` |
+
+## 阶段 1：第一性原理（理论，不动手）
+
+要点：
+- 虚拟化 = 截获（trap）+ 模拟（emulate）；性能铁律：普通指令直跑，敏感操作才付出代价
+- 历史脉络：x86 敏感指令不陷入（Popek & Goldberg 1974）→ 二进制翻译/半虚拟化 → VT-x/AMD-V、ARM EL2 → GIC/timer 硬件虚拟化
+- KVM 的架构切分：内核只做 CPU+内存+中断控制器（快路径），设备全在用户态（慢路径、可替换）
+- 三个 fd：`/dev/kvm`（系统能力）→ VM fd（内存槽、中断控制器、注入中断）→ vCPU fd（寄存器、KVM_RUN、kvm_run 共享内存）
+- 运行模型：KVM_RUN 阻塞到 exit_reason；VMM = `loop { KVM_RUN; match exit }`
+- aarch64 三差异：协商式 vCPU 初始化（PREFERRED_TARGET/VCPU_INIT）、KVM_SET_ONE_REG 单寄存器设置、无 IO 空间（纯 MMIO + GICv3）
+
+自测：
+1. 为什么普通进程模拟不了"机器"？差在哪四样东西？
+2. 三个 fd 各管什么？为什么 vCPU 要独立 fd？
+3. KVM_EXIT_MMIO 如何产生？为什么访问未注册 GPA 会退到用户态？
+4. x86 的 KVM_SET_REGS 一把梭 vs aarch64 KVM_SET_ONE_REG，反映两套架构什么不同？
+
+## 阶段 2：最小 VM（Hello, KVM!）
+
+目标：~150 行 Rust + 20 行 aarch64 汇编，guest 通过 MMIO 写字符到"串口"。
+
+步骤：
+1. `toyvmm` cargo 项目；依赖 kvm-ioctls、kvm-bindings、libc
+2. open /dev/kvm → KVM_GET_API_VERSION(=12)
+3. KVM_CREATE_VM；KVM_SET_USER_MEMORY_REGION（guest 物理内存 = host mmap 块）
+4. KVM_CREATE_VCPU；aarch64: KVM_ARM_PREFERRED_TARGET → KVM_ARM_VCPU_INIT
+5. KVM_SET_ONE_REG 设 SP_EL1？（裸 guest 用 PC + SP 即可）
+6. guest 二进制：汇编写字符到 MMIO 地址（如 0x0900_0000）→ 写小工具转成字节数组嵌入 Rust，或直接 objcopy
+7. mmap kvm_run（KVM_GET_VCPU_MMAP_SIZE）；KVM_RUN 循环；KVM_EXIT_MMIO → 取字符打印
+8. 处理 KVM_EXIT_SYSTEM_EVENT（guest 停机）
+
+概念锚点：guest 物理地址空间 = 已注册的内存槽 ∪ 未注册区域（MMIO 出口）。
+
+## 阶段 3：设备与中断
+
+目标：完整 PL011（读也工作，回显键盘输入）；GICv3 初始化；KVM_IRQ_LINE 注入实验。
+
+步骤：
+1. MMIO 总线抽象：[(addr, len, handler)]，MMIO exit 时路由（firecracker 的 bus.rs 就是这个）
+2. PL011 寄存器：DR(0x0), FR(0x18), RSR, CR, IMSC, MIS 等；guest 轮询 RX 可行，中断版放阶段 3 后半
+3. GICv3：vm fd 上 KVM_CREATE_DEVICE(KVM_DEV_TYPE_ARM_VGIC_V3)；KVM_SET_DEVICE_ATTR 设 DIST/REDIST 地址、NR_IRQS；最后 CTRL INIT
+4. 注入：KVM_IRQ_LINE {irq, level}；观察 guest 侧中断处理（汇编里建异常向量表）
+5. 对比实验：ARM 通用 timer(PPI 27) 由内核直接注入 vs PL011 SPI 由用户态注入
+
+## 阶段 4：boot Linux（收官核心）
+
+目标：kvm 跑起未修改的 Linux 内核 + busybox initrd，拿到 shell。
+
+步骤：
+1. arm64 Linux 引导协议：Image 放于 RAM 起始（2MB 对齐），x0 = DTB 物理地址，PC = Image 基址
+2. FDT 最小节点：/chosen(bootargs, initrd-start/end)、/memory、cpus、pl011 串口、timer、psci
+3. 参考 firecracker `arch/aarch64/fdt.rs`（生产级 DTB 生成器）手写简化版
+4. initrd：busybox 静态链接 + /init 脚本打包 cpio
+5. cmdline: `console=ttyAMA0 panic=1 reboot=t` 之类
+6. 收尾：guest 关机（KVM_EXIT_SYSTEM_EVENT）干净退出
+
+## 阶段 5：virtio-mmio + 总结
+
+目标：给 toyvmm 加 virtio-blk（MMIO 传输），guest 挂载 ext4 rootfs；写一页纸架构总结，对比 toyvmm 与 firecracker 的差距清单（seccomp/jailer/snapshot/热插拔等）。
+
+## 资源
+
+- 内核 API 文档：Documentation/virt/kvm/api.rst（可在线读 linux 源码）
+- kvm-ioctls crate 文档（我们代码里直接用的封装）
+- firecracker SPECIFICATION.md（父目录）— 架构意图
