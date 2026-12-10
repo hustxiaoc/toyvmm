@@ -7,3 +7,4 @@ pub mod fdt;
 pub mod gic;
 pub mod serial;
 pub mod term;
+pub mod virtio_blk;

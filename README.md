@@ -11,7 +11,7 @@
 - [x] 阶段 3：设备模型 + GICv3 中断注入 —— 见 `docs/phase3-devices-and-interrupts.md`（九坑调试档案）
 - [x] 阶段 4：引导真实 Linux —— 见 `docs/phase4-boot-linux.md`（手写 FDT + 引导协议 + initrd；完整引导至 `/init` 并经 PSCI `SYSTEM_OFF` 干净退出）
   - 深度学习长文：`docs/kvm-boot-linux-deep-dive.md`（原理推导 + ioctl 逐段精讲 + Guest 内核流程 + 100% CPU 排障复盘 + 破坏性实验 + 自测题）
-- [ ] 阶段 5：virtio-mmio 块设备 + 收官
+- [x] 阶段 5：virtio-mmio 块设备 + 收官 —— 见 `docs/phase5-virtio-mmio.md` 与 `docs/architecture-summary.md`
 
 总路线图：`PLAN.md`。各阶段详细文档：`docs/`。
 
@@ -26,10 +26,16 @@ make -C guest          # 用 gas 汇编 guest 程序
 
 # 引导真实 Linux（--irq 创建 vGICv3，必须开启）
 ./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
+
+# 阶段 5：生成 ext4，挂载 /dev/vda 并 switch_root
+./tools/mkrootfs.sh
+./target/debug/toyvmm --kernel assets/kernel.img \
+  --initrd assets/initrd-rootfs.cpio.gz --disk assets/rootfs.ext4 --irq
 ```
 
 裸机 guest 预期打印：`Hello, KVM! I am a guest running inside a VM.`
 Linux 模式预期看到 `ttyAMA0` 控制台就绪、`/init` 打印 `Hello from toyvmm! Linux has booted.`，10 秒后自动关机退出。
+阶段 5 模式预期看到 `virtio_blk ... [vda]`、`root=/dev/vda`，写回 ext4 后 3 秒自动关机。
 
 ## 目录结构
 

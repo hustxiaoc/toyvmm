@@ -30,7 +30,8 @@ use crate::bus::MmioDevice;
 /// PL011 的 MMIO 基地址（QEMU virt 惯例地址；KVM 不关心具体值，
 /// 只要 VMM 的 bus、FDT 的 reg、guest 的访问三者一致）。
 pub const PL011_MMIO_BASE: u64 = 0x0900_0000;
-/// PL011 使用的 SPI 中断号（QEMU virt 的 UART 中断号惯例）。
+/// PL011 使用的实际 GIC INTID（QEMU virt 的 UART 中断号惯例）。注意 FDT 的
+/// SPI 编号从 0 对应 INTID 32，所以设备树里要写 `PL011_SPI - 32`。
 pub const PL011_SPI: u32 = 33;
 
 // PL011 寄存器偏移（DDI0183）
@@ -132,8 +133,9 @@ pub fn inject_pending_irqs(
 ) -> Result<(), kvm_ioctls::Error> {
     let mut s = serial.borrow_mut();
     while let Some((spi, level)) = s.drain_irq_event() {
-        let irq =
-            u32::from(kvm_bindings::KVM_ARM_IRQ_TYPE_SPI) << kvm_bindings::KVM_ARM_IRQ_TYPE_SHIFT | spi;
+        let irq = u32::from(kvm_bindings::KVM_ARM_IRQ_TYPE_SPI)
+            << kvm_bindings::KVM_ARM_IRQ_TYPE_SHIFT
+            | spi;
         vm.set_irq_line(irq, level)?; // KVM_IRQ_LINE
         println!("[toyvmm] IRQ SPI{spi} -> {level}");
     }

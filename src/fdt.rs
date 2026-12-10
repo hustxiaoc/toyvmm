@@ -145,7 +145,7 @@ impl FdtWriter {
         Self::push_be32(&mut out, 0); // boot_cpuid_phys
         Self::push_be32(&mut out, strings_size as u32); // size_dt_strings
         Self::push_be32(&mut out, struct_size as u32); // size_dt_struct
-        // rsvmap（空）
+                                                       // rsvmap（空）
         out.extend_from_slice(&[0u8; 16]);
         // struct + strings
         out.extend_from_slice(&self.dt_struct);
@@ -173,6 +173,7 @@ pub fn build_fdt(
     initrd_start: u64,
     initrd_end: u64,
     cmdline: &str,
+    has_virtio_blk: bool,
 ) -> Vec<u8> {
     const GIC_PHANDLE: u32 = 2; // 1 留给 uartclk
     const UART_PHANDLE: u32 = 3;
@@ -262,6 +263,36 @@ pub fn build_fdt(
     );
     f.end_node();
 
+    // ---- virtio-mmio block ----
+    // 只有命令行传了 --disk 才发布节点：FDT 是 guest 看见硬件的唯一事实来源，
+    // 声明一个 VMM 没注册的设备会让驱动访问悬空 MMIO。compatible/reg/interrupts
+    // 三个属性分别回答“用什么驱动、寄存器在哪、完成后从哪条中断通知我”。
+    if has_virtio_blk {
+        f.begin_node(&format!(
+            "virtio_mmio@{:x}",
+            crate::virtio_blk::VIRTIO_BLK_MMIO_BASE
+        ));
+        f.property_string("compatible", "virtio,mmio");
+        f.property_array_u32(
+            "reg",
+            &[
+                (crate::virtio_blk::VIRTIO_BLK_MMIO_BASE >> 32) as u32,
+                crate::virtio_blk::VIRTIO_BLK_MMIO_BASE as u32,
+                0,
+                crate::virtio_blk::VIRTIO_BLK_MMIO_SIZE as u32,
+            ],
+        );
+        // GIC binding 的 SPI 编号从 0 对应 INTID 32，所以 KVM 注入的 INTID 34
+        // 在这里必须写 34-32=2。virtio interrupt status 会保持为 1，
+        // 直到 guest 写 InterruptACK，所以这里必须如实声明高电平触发；guest ACK 后
+        // VMM 再用 KVM_IRQ_LINE 拉低。声明 edge-rising 会被本机 vGIC 的 set_type 拒绝。
+        f.property_array_u32(
+            "interrupts",
+            &[0, crate::virtio_blk::VIRTIO_BLK_SPI - 32, 4],
+        );
+        f.end_node();
+    }
+
     // ---- ARM 通用定时器 ----
     // 4 个 PPI（firecracker fdt.rs 同款：13,14,11,10），触发方式 8=level-low
     f.begin_node("timer");
@@ -285,8 +316,9 @@ pub fn build_fdt(
         "reg",
         &[0, crate::serial::PL011_MMIO_BASE as u32, 0, 0x1000],
     );
-    // <0=SPI 33 4=LEVEL_HI>：与我们 VMM 的注入一致（IRQ_TYPE_LEVEL_HIGH=4）
-    f.property_array_u32("interrupts", &[0, crate::serial::PL011_SPI, 4]);
+    // GIC binding 中 SPI cell 从 0 对应实际 INTID 32；KVM_IRQ_LINE 使用实际 INTID，
+    // 因此这里写 33-32=1，而 VMM 注入仍传 PL011_SPI=33。
+    f.property_array_u32("interrupts", &[0, crate::serial::PL011_SPI - 32, 4]);
     f.property_u32("clocks", CLK_PHANDLE);
     // AMBA 总线探测时（drivers/amba/bus.c 的 amba_get_enable_pclk）会按名字获取
     // "apb_pclk" 时钟；QEMU virt 机器同样使用该名称。pl011_probe 传 NULL 取第一个时钟。

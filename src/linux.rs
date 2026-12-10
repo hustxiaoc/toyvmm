@@ -23,6 +23,7 @@ use crate::fdt::build_fdt;
 use crate::gic;
 use crate::serial::{self, Pl011};
 use crate::term::{self, InputPump, RawModeGuard};
+use crate::virtio_blk::{self, VirtioBlock};
 
 // ---- Linux 模式布局（512 MiB RAM：[0x40000000, 0x60000000)）----
 const LINUX_RAM_SIZE: usize = 512 * 1024 * 1024;
@@ -50,12 +51,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     // ---- 参数：--kernel <path> --initrd <path> [--irq] ----
     let mut kernel_path: Option<String> = None;
     let mut initrd_path: Option<String> = None;
+    let mut disk_path: Option<String> = None;
     let mut irq_mode = false;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--kernel" => kernel_path = it.next().cloned(),
             "--initrd" => initrd_path = it.next().cloned(),
+            "--disk" => disk_path = it.next().cloned(),
             "--irq" => irq_mode = true,
             _ => {}
         }
@@ -95,7 +98,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             userspace_addr: host_mem as u64,
         })?;
     }
-    println!("[toyvmm] guest RAM: {} MiB at GPA 0x40000000", LINUX_RAM_SIZE / 1024 / 1024);
+    println!(
+        "[toyvmm] guest RAM: {} MiB at GPA 0x40000000",
+        LINUX_RAM_SIZE / 1024 / 1024
+    );
 
     // ---- 加载内核 Image ----
     // arm64 Image 头（Documentation/arch/kvm/api.rst 之外的 booting.rst）：
@@ -128,26 +134,42 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             initrd.len(),
         );
     }
-    println!("[toyvmm] initrd: {initrd_path} ({} bytes) at 0x{initrd_start:08x}", initrd.len());
+    println!(
+        "[toyvmm] initrd: {initrd_path} ({} bytes) at 0x{initrd_start:08x}",
+        initrd.len()
+    );
 
     // ---- 生成 FDT 并写入 ----
-    let fdt = build_fdt(0x4000_0000, LINUX_RAM_SIZE as u64, initrd_start, initrd_end, CMDLINE);
+    let fdt = build_fdt(
+        0x4000_0000,
+        LINUX_RAM_SIZE as u64,
+        initrd_start,
+        initrd_end,
+        CMDLINE,
+        disk_path.is_some(),
+    );
     unsafe {
-        std::ptr::copy_nonoverlapping(fdt.as_ptr(), host_mem.add((FDT_GPA - 0x4000_0000) as usize), fdt.len());
+        std::ptr::copy_nonoverlapping(
+            fdt.as_ptr(),
+            host_mem.add((FDT_GPA - 0x4000_0000) as usize),
+            fdt.len(),
+        );
     }
     println!("[toyvmm] FDT: {} bytes at 0x{FDT_GPA:08x}", fdt.len());
 
     // ---- vCPU ----
     let mut vcpu = vm.create_vcpu(0)?;
     let mut kvi = kvm_vcpu_init::default();
-    vm.get_preferred_target(&mut kvi)?; // KVM_ARM_PREFERRED_TARGET
+    // KVM_ARM_PREFERRED_TARGET
+    vm.get_preferred_target(&mut kvi)?;
     // 请求 PSCI v0.2 支持：KVM_ARM_VCPU_INIT 会读取 kvi.features 中的能力位。
     // 若不设置 KVM_ARM_VCPU_PSCI_0_2，KVM 默认只实现 PSCI v0.1（见内核 include/kvm/arm_psci.h），
     // 此时 PSCI_VERSION / SYSTEM_OFF / SYSTEM_RESET 全部返回 NOT_SUPPORTED，
     // guest 会打印 "PSCIv65535.65535"，且关机/重启无法触发 KVM_EXIT_SYSTEM_EVENT。
     // 对照 firecracker src/vmm/src/arch/aarch64/vcpu.rs 的 default_kvi()。
     kvi.features[0] |= 1 << KVM_ARM_VCPU_PSCI_0_2;
-    vcpu.vcpu_init(&kvi)?; // KVM_ARM_VCPU_INIT
+    // KVM_ARM_VCPU_INIT
+    vcpu.vcpu_init(&kvi)?;
 
     if irq_mode {
         gic::create_gicv3(&vm)?;
@@ -155,8 +177,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 
     // arm64 引导协议：x0 = DTB 物理地址；PC = 入口；SP 指向 RAM 顶部
     vcpu.set_one_reg(arm64_core_reg_id(0), &FDT_GPA.to_le_bytes())?; // x0
-    vcpu.set_one_reg(arm64_core_reg_id(PT_REGS_PC_WORD_OFFSET), &entry.to_le_bytes())?;
-    vcpu.set_one_reg(arm64_core_reg_id(PT_REGS_SP_WORD_OFFSET), &LINUX_STACK_TOP.to_le_bytes())?;
+    vcpu.set_one_reg(
+        arm64_core_reg_id(PT_REGS_PC_WORD_OFFSET),
+        &entry.to_le_bytes(),
+    )?;
+    vcpu.set_one_reg(
+        arm64_core_reg_id(PT_REGS_SP_WORD_OFFSET),
+        &LINUX_STACK_TOP.to_le_bytes(),
+    )?;
     vcpu.set_one_reg(
         arm64_core_reg_id(PT_REGS_PSTATE_WORD_OFFSET),
         &PSTATE_EL1H_MASKED.to_le_bytes(),
@@ -172,6 +200,33 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     })));
     bus.register(serial::PL011_MMIO_BASE, 0x1000, serial_dev.clone());
 
+    // ---- virtio-blk（可选）----
+    // File 同时打开读写，VIRTIO_BLK_T_IN/OUT 最终分别落到 pread/pwrite；设备拿到
+    // guest RAM 的 host 映射，是为了按 descriptor 中的 GPA 直接搬运数据。
+    let block_dev = if let Some(path) = disk_path {
+        let disk = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        let block = Rc::new(RefCell::new(VirtioBlock::new(
+            host_mem,
+            0x4000_0000,
+            LINUX_RAM_SIZE,
+            disk,
+        )?));
+        println!(
+            "[toyvmm] virtio-blk: {path} ({} MiB) at MMIO 0x{:08x}, SPI{}",
+            block.borrow().capacity_bytes() / 1024 / 1024,
+            virtio_blk::VIRTIO_BLK_MMIO_BASE,
+            virtio_blk::VIRTIO_BLK_SPI
+        );
+        bus.register(
+            virtio_blk::VIRTIO_BLK_MMIO_BASE,
+            virtio_blk::VIRTIO_BLK_MMIO_SIZE,
+            block.clone(),
+        );
+        Some(block)
+    } else {
+        None
+    };
+
     // ---- 运行循环（与裸 guest 模式同构）----
     println!("[toyvmm] === entering Linux ===");
     loop {
@@ -180,6 +235,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             serial_dev.borrow_mut().push_input(&bytes);
         }
         serial::inject_pending_irqs(&vm, &serial_dev)?;
+        if let Some(block) = &block_dev {
+            virtio_blk::inject_pending_irq(&vm, block)?;
+        }
 
         match vcpu.run() {
             Ok(VcpuExit::MmioWrite(addr, data)) => {
@@ -208,9 +266,21 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
 
         serial::inject_pending_irqs(&vm, &serial_dev)?;
+        if let Some(block) = &block_dev {
+            virtio_blk::inject_pending_irq(&vm, block)?;
+        }
         if serial_dev.borrow().shutdown_requested {
             break;
         }
+    }
+    if let Some(block) = &block_dev {
+        let b = block.borrow();
+        println!(
+            "[toyvmm] virtio-blk stats: requests={}, read={} KiB, written={} KiB",
+            b.requests,
+            b.bytes_read / 1024,
+            b.bytes_written / 1024
+        );
     }
     println!("[toyvmm] === VM stopped ===");
     Ok(())

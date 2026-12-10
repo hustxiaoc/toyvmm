@@ -94,9 +94,19 @@ busybox 绝对路径死链接、`KVM_ARM_VCPU_PSCI_0_2` 特性位、PL011 的 `a
 5. cmdline: `console=ttyAMA0 panic=1 reboot=t` 之类
 6. 收尾：guest 关机（KVM_EXIT_SYSTEM_EVENT）干净退出
 
-## 阶段 5：virtio-mmio + 总结
+## 阶段 5：virtio-mmio + 总结 ✅ 已完成（2026-12-10）
 
 目标：给 toyvmm 加 virtio-blk（MMIO 传输），guest 挂载 ext4 rootfs；写一页纸架构总结，对比 toyvmm 与 firecracker 的差距清单（seccomp/jailer/snapshot/热插拔等）。
+
+产出：`src/virtio_blk.rs`（modern virtio-mmio transport、split virtqueue、同步文件后端、
+level-high SPI 完成中断）、`tools/mkrootfs.sh`（ext4 + switch_root initramfs）、
+`docs/phase5-virtio-mmio.md`、`docs/architecture-summary.md`。
+验证：Linux 识别 `/dev/vda`（64 MiB），initramfs 挂载 ext4 并 `switch_root`；块盘 PID 1 写入
+`/phase5-write.txt` 后 PSCI 关机。最终验收汇总 571 requests、读取 2177 KiB、写入 108 KiB；
+host 侧 `debugfs` 已读回持久文件。`cargo check/test --all-targets` 通过。
+
+关键踩坑：FDT GIC SPI cell 是相对 INTID 32 的编号（INTID 34 要写 2），而 `KVM_IRQ_LINE`
+使用实际 INTID；virtio interrupt status 保持到 ACK，所以应声明 level-high 而不是 edge-rising。
 
 ## 资源
 
