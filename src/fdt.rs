@@ -275,7 +275,11 @@ pub fn build_fdt(
 
     // ---- PL011 串口 ----
     f.begin_node(&format!("uart@{:x}", crate::serial::PL011_MMIO_BASE));
-    f.property_string("compatible", "arm,pl011");
+    // 必须同时声明 "arm,primecell"：amba-pl011 是 AMBA 总线驱动，靠 PrimeCell 外设 ID
+    // (0x00041011) 匹配；内核 drivers/of/platform.c 只有看到 "arm,primecell" 才会把该节点
+    // 创建为 amba_device，否则建成 platform_device，驱动永远不 probe，ttyAMA0 不存在。
+    // compatible 是字符串列表属性，每个字符串以 \0 结尾。
+    f.property("compatible", b"arm,pl011\0arm,primecell\0");
     f.property_u32("phandle", UART_PHANDLE);
     f.property_array_u32(
         "reg",
@@ -284,7 +288,9 @@ pub fn build_fdt(
     // <0=SPI 33 4=LEVEL_HI>：与我们 VMM 的注入一致（IRQ_TYPE_LEVEL_HIGH=4）
     f.property_array_u32("interrupts", &[0, crate::serial::PL011_SPI, 4]);
     f.property_u32("clocks", CLK_PHANDLE);
-    f.property_string("clock-names", "uartclk");
+    // AMBA 总线探测时（drivers/amba/bus.c 的 amba_get_enable_pclk）会按名字获取
+    // "apb_pclk" 时钟；QEMU virt 机器同样使用该名称。pl011_probe 传 NULL 取第一个时钟。
+    f.property_string("clock-names", "apb_pclk");
     f.end_node();
 
     // ---- 固定时钟（pl011 驱动算波特率要用）----

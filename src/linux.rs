@@ -12,7 +12,10 @@ use std::error::Error;
 use std::fs;
 use std::rc::Rc;
 
-use kvm_bindings::{kvm_userspace_memory_region, kvm_vcpu_init, KVM_REG_ARM64, KVM_REG_ARM_CORE, KVM_REG_SIZE_U64};
+use kvm_bindings::{
+    kvm_userspace_memory_region, kvm_vcpu_init, KVM_ARM_VCPU_PSCI_0_2, KVM_REG_ARM64,
+    KVM_REG_ARM_CORE, KVM_REG_SIZE_U64, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN,
+};
 use kvm_ioctls::{Kvm, VcpuExit};
 
 use crate::bus::Bus;
@@ -30,8 +33,10 @@ const FDT_GPA: u64 = 0x5FF0_0000; // 设备树放在 RAM 顶
 const LINUX_STACK_TOP: u64 = 0x5FE0_0000;
 
 /// 内核命令行。console=ttyAMA0 对应 FDT 里 arm,pl011 串口；
-/// earlycon 让最早期启动日志就有输出（哪怕正式 console 还没注册）。
-const CMDLINE: &str = "console=ttyAMA0 earlycon=pl011,0x09000000 panic=10 reboot=t";
+/// earlycon 让最早期启动日志就有输出（哪怕正式 console 还没注册）；
+/// panic=10 在 init 异常退出时兜底延时重启（触发 PSCI SYSTEM_RESET -> KVM_EXIT_SYSTEM_EVENT）。
+/// 注：不加 reboot=t——该参数是 x86 的 BIOS 重启类型提示（kernel/reboot.c），arm64 无意义。
+const CMDLINE: &str = "console=ttyAMA0 earlycon=pl011,0x09000000 panic=10";
 
 fn arm64_core_reg_id(word_offset: u64) -> u64 {
     KVM_REG_ARM64 | KVM_REG_SIZE_U64 | (u64::from(KVM_REG_ARM_CORE)) | word_offset
@@ -135,8 +140,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     // ---- vCPU ----
     let mut vcpu = vm.create_vcpu(0)?;
     let mut kvi = kvm_vcpu_init::default();
-    vm.get_preferred_target(&mut kvi)?;
-    vcpu.vcpu_init(&kvi)?;
+    vm.get_preferred_target(&mut kvi)?; // KVM_ARM_PREFERRED_TARGET
+    // 请求 PSCI v0.2 支持：KVM_ARM_VCPU_INIT 会读取 kvi.features 中的能力位。
+    // 若不设置 KVM_ARM_VCPU_PSCI_0_2，KVM 默认只实现 PSCI v0.1（见内核 include/kvm/arm_psci.h），
+    // 此时 PSCI_VERSION / SYSTEM_OFF / SYSTEM_RESET 全部返回 NOT_SUPPORTED，
+    // guest 会打印 "PSCIv65535.65535"，且关机/重启无法触发 KVM_EXIT_SYSTEM_EVENT。
+    // 对照 firecracker src/vmm/src/arch/aarch64/vcpu.rs 的 default_kvi()。
+    kvi.features[0] |= 1 << KVM_ARM_VCPU_PSCI_0_2;
+    vcpu.vcpu_init(&kvi)?; // KVM_ARM_VCPU_INIT
 
     if irq_mode {
         gic::create_gicv3(&vm)?;
@@ -181,9 +192,14 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                     data.fill(0);
                 }
             }
-            // PSCI SYSTEM_OFF/REBOOT：KVM 转成系统事件退出 —— 第一次真正的 guest 关机
+            // PSCI SYSTEM_OFF / SYSTEM_RESET：KVM 转成 KVM_EXIT_SYSTEM_EVENT 退出
             Ok(VcpuExit::SystemEvent(reason, _)) => {
-                println!("\n[toyvmm] guest system event (reason={reason}) —— Linux powered off");
+                let action = match reason {
+                    KVM_SYSTEM_EVENT_SHUTDOWN => "powered off",
+                    KVM_SYSTEM_EVENT_RESET => "rebooted (reset)",
+                    _ => "stopped",
+                };
+                println!("\n[toyvmm] guest system event (reason={reason}) —— Linux {action}");
                 break;
             }
             Err(e) if e.errno() == libc::EINTR => {}

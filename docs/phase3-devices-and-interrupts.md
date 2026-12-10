@@ -118,7 +118,7 @@ printf 'hiq' | ./target/debug/toyvmm guest/guest_poll.bin   # 管道喂输入
 
 同时用 `KVM_GET_DEVICE_ATTR`（`KVM_DEV_ARM_VGIC_GRP_DIST_REGS`，attr = `mpidr<<32 | offset`）从 VMM 侧读回 guest 的全部配置，**逐字节验证正确**（ISENABLER=0x2、IPRIORITYR=0xa0、IGROUPR=0x2、ICFGR=0、IROUTER=0=MPIDR affinity）。
 
-**结论**：连内核内建的 timer 注入都无效 → 问题不在我们的代码，而是**本机嵌套虚拟化环境（Lima VM 内的 KVM，宿主 GICv3 / 内核 7.0.0-43-generic）的 VGIC 投递功能缺陷**。调试工具保留在 `examples/gicstate.rs`（寄存器观测）和 `examples/irqsolo.rs`（注入实验），在有完整虚拟化支持的机器（裸机 Linux + GICv3）上，本阶段代码无需修改即可工作。
+**结论（⚠️ 2026-12-10 阶段 4 复测修正）**：当时手写汇编 guest（`guest_irq.bin` / `guest_timer.bin`）的 SPI/PPI 中断均未投递，曾据此定性为“本机嵌套 KVM VGIC 投递缺陷”。**阶段 4 用 `--irq` 引导未修改的 Linux 7.0.14 时，vGICv3 + arch_timer PPI 中断完全正常**（GIC 初始化通过、`jiffies` 正常跳动、RAID6 测速正常完成），证明**本机嵌套 KVM 的 VGIC 与虚拟定时器硬件链路是通的**。手写汇编 guest 不触发中断的原因应在 guest 侧 GICv3 初始化细节（如 GICD/GICR 使能顺序、ICC 系统寄存器配置或异常向量表），而非环境限制，留待后续复查。调试工具保留在 `examples/gicstate.rs`（寄存器观测）和 `examples/irqsolo.rs`（注入实验）。
 
 **工程启示**：排障时"用户态三种注入方式 + 内核内建注入"四方对照 + 状态寄存器读回，是把"我的 bug"和"环境 bug"分开的经典手法。这份档案比一帆风顺更有价值。
 

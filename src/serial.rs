@@ -10,6 +10,8 @@
 //!   0x3C UARTRIS   原始中断状态：bit4 = RX 队列非空（状态派生，无独立标志位）
 //!   0x40 UARTMIS   屏蔽后中断状态 = RIS & IMSC
 //!   0x44 UARTICR   中断清除（RX 中断是状态派生，写它无副作用）
+//!   0xFE0-0xFFC    PrimeCell 识别寄存器：PeriphID(0x00041011) + CellID(0xb105f00d)，
+//!                  Linux AMBA 总线靠它们识别并匹配 PL011 驱动
 //!   0x10           【教学扩展，非标准】关机寄存器：写 0x1 请求 VMM 停机
 //!
 //! 中断模型（与真实 PL011 一致的电平触发语义）：
@@ -38,6 +40,14 @@ const UARTIMSC_OFFSET: u64 = 0x38;
 const UARTRIS_OFFSET: u64 = 0x3c;
 const UARTMIS_OFFSET: u64 = 0x40;
 const SHUTDOWN_OFFSET: u64 = 0x10;
+const PERIPH_ID_START: u64 = 0xfe0;
+
+// PrimeCell 识别寄存器（ARM DDI0183 §3.3，偏移 0xfe0-0xffc，每寄存器仅低 8 位有效）：
+// PeriphID = 0x00041011（ARM PL011），CellID = 0xb105f00d（AMBA_CID，include/linux/amba/bus.h）。
+// 内核 AMBA 总线（drivers/amba/bus.c 的 amba_read_periphid）读取这 8 个寄存器来匹配驱动，
+// 缺了它们会返回 -ENODEV，amba-pl011 驱动永远不会 probe。参照 firecracker gpio_pl061.rs。
+const PL011_PERIPH_ID: [u32; 4] = [0x11, 0x10, 0x04, 0x00];
+const PL011_CELL_ID: [u32; 4] = [0x0d, 0xf0, 0x05, 0xb1];
 
 // UARTFR 位定义
 const FR_RXFE: u8 = 1 << 4; // RX FIFO 空（我们的"FIFO"就是下面这个队列）
@@ -164,6 +174,15 @@ impl MmioDevice for Pl011 {
             }
             UARTIMSC_OFFSET => {
                 data.copy_from_slice(&self.imsc.to_le_bytes()[..data.len()]);
+            }
+            offset @ PERIPH_ID_START..=0xffc if offset % 4 == 0 => {
+                let idx = ((offset - PERIPH_ID_START) / 4) as usize;
+                let id = if idx < 4 {
+                    PL011_PERIPH_ID[idx]
+                } else {
+                    PL011_CELL_ID[idx - 4]
+                };
+                data.copy_from_slice(&id.to_le_bytes()[..data.len()]);
             }
             _ => {
                 // 未实现的寄存器读 0（RSR/波特率等），不在主路径上

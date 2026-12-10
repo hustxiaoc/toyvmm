@@ -1,5 +1,7 @@
 # 阶段 4：引导真实 Linux —— FDT + kernel Image + initrd
 
+> **延伸阅读**：想要从第一性原理系统理解整个启动链路（含三级地址转换、Guest 内核内部流程、100% CPU 排障实战与自测题），请阅读 [`docs/kvm-boot-linux-deep-dive.md`](kvm-boot-linux-deep-dive.md)。
+
 > 前置：阶段 2/3。本阶段产出物：
 > - `src/fdt.rs`（手写 DTB 生成器）、`src/linux.rs`（Linux 引导模式）、`src/term.rs`（终端/信号共享件）
 > - `src/lib.rs`（库目标，examples 工具可复用模块）
@@ -81,40 +83,95 @@ cp arch/arm64/boot/Image toyvmm/assets/kernel.img
 # initrd（busybox 自动安装全部 applet 符号链接）
 toyvmm/tools/mkinitrd.sh toyvmm/assets/initrd.cpio.gz
 
-# 启动
+# 启动（Linux 模式必须带 --irq 创建 vGICv3，否则 GIC/定时器初始化失败）
 cd toyvmm
-./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz
+./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
 ```
 
-预期：内核解压缩日志 → earlycon 启动日志 → 挂载 initramfs → /init 横幅 → shell。
+预期：内核解压缩日志 → earlycon 启动日志 → GICv3 + arch_timer 就绪 → RAID6 测速
+→ 挂载 initramfs → `/init` 打印欢迎横幅 → 10 秒后通过 PSCI `SYSTEM_OFF` 干净关机退出。
 
-## 4. 实测记录
+## 4. 实测记录（2026-12-10 复测通过）
 
-实测（本机）：内核完整引导到 **timer 初始化（time_init）**，随后因阶段 3 已定性
-的嵌套 KVM VGIC 投递缺陷（虚拟定时器 PPI 中断永远不到达）而静默等待——
-这是环境限制的直接兑现，非代码问题。在正常 KVM 环境（裸机 + GICv3）下，
-同一命令可直接引导至 initrd 的 shell。
+> 注：2026-12-09 的初版记录曾写“卡在 time_init 等待 vtimer 中断，MMIO 归零（停在 WFI）”，
+> 这是**错误定性**。2026-12-10 通过读取 `/proc/<pid>/mem` 中的 `__log_buf` 并用
+> `ptrace` + `KVM_GET_ONE_REG` 抓取实时 vCPU PC，发现当时实际卡在
+> `raid6_select_algo` 的 `while ((j1 = jiffies) == j0) cpu_relax();` 死循环
+> （没带 `--irq` 导致 GIC 缺失、`jiffies` 冻结），并非停在 `WFI`。
 
-关键启动日志（节选，完整流程的证明）：
+修复以下四个问题后（详见 §4.1 调试档案 ⑪-⑭），本机（Lima 嵌套 KVM）可完整引导至
+`/init` 并自动关机退出，全程约 15 秒，VMM 进程退出码为 0：
 
 ```
-[    0.000000] Booting Linux on physical CPU 0x0000000000 [0x610f0000]
-[    0.000000] Linux version 7.0.14 (bytedance@lima-firecracker) ...
-[    0.000000] Machine model: toyvmm,toy-virt          ← 我们的 FDT 被认出来了
-[    0.000000] earlycon: pl11 at MMIO 0x0000000009000000 (options '')
-[    0.000000] psci: PSCIv65535.65535 detected in firmware.
-[    0.000000] psci: Using standard PSCI v0.2 function IDs
-[    0.000000] Kernel command line: console=ttyAMA0 earlycon=pl011,0x09000000 panic=10 reboot=t
-[    0.000000] Serial: AMBA PL011 UART driver           ← pl011 驱动注册
-[    0.000000] Memory: 419640K/524288K available (...)
-[    0.000000] devtmpfs: initialized
-[    0.000000] HugeTLB: registered 64.0 KiB page size, pre-allocated 0 pages
-（此后静默：arch_timer 等待第一个 vtimer 中断——VGIC 环境限制）
+[    0.000000] psci: PSCIv1.3 detected in firmware.          ← 设置 KVM_ARM_VCPU_PSCI_0_2 后生效
+[    0.020649] GICv3: 32 SPIs implemented
+[    0.020649] arch_timer: cp15 timer running at 24.00MHz (virt).
+[    0.927300] 9000000.uart: ttyAMA0 at MMIO 0x9000000 (irq = 13, base_baud = 0) is a PL011 rev0
+[    0.945893] printk: console [ttyAMA0] enabled
+[    4.092524] Run /init as init process
+
+========================================
+  Hello from toyvmm! Linux has booted.
+  Linux 7.0.14 on aarch64
+  Try: cat /proc/cpuinfo | head -5
+  Try: echo wow, a real kernel
+========================================
+
+  [init] 演示完成，10 秒后通过 PSCI SYSTEM_OFF 自动关机。
+[   14.335536] reboot: Power down
+
+[toyvmm] guest system event (reason=1) —— Linux powered off
+[toyvmm] === VM stopped ===
 ```
 
-诊断手法（复用阶段 3 的工具箱）：MMIO 访问计数显示 HugeTLB 之后 **MMIO 归零**
-（guest 停在 WFI 等中断，不是轮询），结合阶段 3 的 vtimer 直注实验，
-把卡点定位到 time_init 的定时器中断等待。
+回归验证：`cargo test` 通过；阶段 2 裸机 guest（`./target/debug/toyvmm guest/guest.bin`）
+输出与阶段 2 基线一致（`MMIO ops 47, TX chars 46`）；`fdtdump | dtc -I dtb -O dts` 正常反编译。
+
+### 4.1 本阶段踩的新坑（调试档案续）
+
+**⑩ 设备寄存器必须按访问宽度填充**：我们的 PL011 只处理了 1 字节访问
+（`if data.len() == 1`），裸 guest 的 `ldrb` 从没暴露问题；Linux 驱动用
+32 位 `readl(FR)` 读到的是 kvm_run 共享内存里的**旧数据**——恰好 TXFF 位为 1，
+于是 `pl011_console_putchar` 在 `while (FR & TXFF)` 里死循环。
+症状极其诡异：guest 活着（每秒 2.7 万次 MMIO），但 0 字符输出。
+修复：`data.fill(0); data[0] = fr;`。
+**教训：MMIO 设备要按访存宽度（1/2/4/8 字节）返回完整数据；调试时先统计
+MMIO 地址分布**——13 万次/5 秒全部命中 0x09000018 的 FR，比任何猜测都快。
+
+**⑪ Linux 模式漏传 `--irq` → `raid6_select_algo` 死等 `jiffies` 烧满 1 个核**：
+`fdt.rs` 无条件声明了 `arm,gic-v3` 和 `arm,armv8-timer`，但 `linux.rs` 不加 `--irq`
+就不创建 vGIC。内核读 GICD 全 0，放弃 GIC 与 arch_timer，`jiffies_64` 永远停在
+`INITIAL_JIFFIES`。启动到 `subsys_initcall(raid6_select_algo)` 时，
+`lib/raid6/algos.c` 中 `while ((j1 = jiffies) == j0) cpu_relax();` 变成关抢占、
+屏蔽 IRQ 的 5 指令死循环（`ldr/cmp/b.ne/yield/b`）。因无 `WFI`、无 MMIO exit，
+宿主机 `strace` 0 次系统调用，vCPU 在 `KVM_RUN` 内 100% 空转。
+**教训：判断 VMM 高 CPU 先用 `strace -c` 分流；Guest 内死循环用 `System.map` +
+`KVM_GET_ONE_REG` 定位 PC，不要只凭 MMIO 计数猜测停在 `WFI`。**
+
+**⑫ `busybox --install -s` 生成绝对路径死链接 → `No working init found`**：
+`tools/mkinitrd.sh` 原先用 `"$TMP/bin/busybox" --install -s "$TMP/bin"` 安装 applet
+软链接。实测 busybox 会解析 `/proc/self/exe` 生成指向 `/tmp/tmp.xxx/bin/busybox`
+的**绝对路径**软链接，打包后全部失效，导致 `/init`（`#!/bin/sh`）返回 `-ENOENT (-2)`。
+修复：遍历 `busybox --list`，用 `ln -sf busybox "$TMP/bin/$applet"` 创建同目录相对软链接。
+另外 `echo o > /proc/sysrq-trigger` 只是 `schedule_work_on` 异步关机，PID 1 紧接着退出
+会触发 `Attempted to kill init!` panic；改用同步的 `poweroff -f`。
+
+**⑬ `KVM_ARM_VCPU_INIT` 未开 `KVM_ARM_VCPU_PSCI_0_2` → PSCI 关机/重启无效**：
+KVM 在 vCPU 未声明该 feature 位时只实现 PSCI v0.1（内核 `include/kvm/arm_psci.h`），
+`PSCI_VERSION` / `SYSTEM_OFF` / `SYSTEM_RESET` 全部返回 `-1`，日志显示
+`PSCIv65535.65535`；panic 重启失败后掉进 `machine_restart()` 的 `while (1);`
+（单条 `b .` 指令）再次烧满 CPU。修复：`kvi.features[0] |= 1 << KVM_ARM_VCPU_PSCI_0_2;`
+（对照 firecracker `src/vmm/src/arch/aarch64/vcpu.rs` 的 `default_kvi`）。
+
+**⑭ PL011 作为 AMBA PrimeCell 设备的三个匹配条件**：
+`amba-pl011` 是 AMBA 总线驱动，仅注册驱动不会 probe 普通 platform_device：
+1. FDT `compatible` 必须为 `"arm,pl011", "arm,primecell"`（`drivers/of/platform.c`
+   据此创建 `amba_device`）；
+2. FDT `clock-names` 必须为 `"apb_pclk"`（`drivers/amba/bus.c` 的
+   `amba_get_enable_pclk` 按此名字取时钟）；
+3. 设备模型必须实现 `0xfe0..0xffc` 的 PrimeCell ID 寄存器：`PeriphID = 0x00041011`
+   （`[0x11, 0x10, 0x04, 0x00]`）与 `CellID = 0xb105f00d`（`[0x0d, 0xf0, 0x05, 0xb1]`），
+   否则 `amba_read_periphid` 返回 `-ENODEV`。
 
 ### 本阶段踩的新坑（调试档案续）
 
