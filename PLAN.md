@@ -101,12 +101,19 @@ busybox 绝对路径死链接、`KVM_ARM_VCPU_PSCI_0_2` 特性位、PL011 的 `a
 产出：`src/virtio_blk.rs`（modern virtio-mmio transport、split virtqueue、同步文件后端、
 level-high SPI 完成中断）、`tools/mkrootfs.sh`（ext4 + switch_root initramfs）、
 `docs/phase5-virtio-mmio.md`、`docs/architecture-summary.md`。
-验证：Linux 识别 `/dev/vda`（64 MiB），initramfs 挂载 ext4 并 `switch_root`；块盘 PID 1 写入
-`/phase5-write.txt` 后 PSCI 关机。最终验收汇总 571 requests、读取 2177 KiB、写入 108 KiB；
+初版自动关机验收：Linux 识别 `/dev/vda`（64 MiB），initramfs 挂载 ext4 并 `switch_root`；
+块盘 PID 1 写入 `/phase5-write.txt` 后 PSCI 关机。汇总 571 requests、读取 2177 KiB、写入 108 KiB；
 host 侧 `debugfs` 已读回持久文件。`cargo check/test --all-targets` 通过。
 
 关键踩坑：FDT GIC SPI cell 是相对 INTID 32 的编号（INTID 34 要写 2），而 `KVM_IRQ_LINE`
 使用实际 INTID；virtio interrupt status 保持到 ACK，所以应声明 level-high 而不是 edge-rising。
+
+交互模式更新（2026-12-11）：块盘 BusyBox init 的 inittab 使用 getty 在 `ttyAMA0` 建立
+controlling TTY，并免登录启动设置 80×24 窗口的 `/sbin/interactive-shell`；`rcS`
+初始化完成后不再定时关机，而是立即进入控制台 shell。用户执行 `exit` 后 shell 会被 PID 1
+重新拉起，只有显式运行 `poweroff -f` 才通过 PSCI `SYSTEM_OFF` 停止 VM。
+实测串口命令 `echo`、`uname -m`、`pwd`、文件写入/读回均成功，host 侧 `debugfs` 也能读回
+`/shell-proof.txt`；同时修复 Linux 以 16 位 `writew()` 写 PL011 IMSC 时被旧代码误清零的问题。
 
 ## 资源
 

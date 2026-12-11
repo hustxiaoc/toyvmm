@@ -198,6 +198,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     } else {
         None
     })));
+    // Linux shell 的键盘输入通常逐字符触发 RX 电平变化；关闭 IRQ 教学日志，
+    // 否则每个按键会插入两行 VMM 输出，破坏 ttyAMA0 的交互体验。
+    serial_dev.borrow_mut().set_irq_trace(false);
     bus.register(serial::PL011_MMIO_BASE, 0x1000, serial_dev.clone());
 
     // ---- virtio-blk（可选）----

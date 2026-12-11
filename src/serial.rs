@@ -57,6 +57,16 @@ const FR_TXFE: u8 = 1 << 7; // TX FIFO 空：我们总是空（发完即走）
 // 中断掩码/状态位
 const RXIM: u32 = 1 << 4;
 
+/// PL011 同一组寄存器允许不同集成方使用 8/16/32 位 MMIO 访问。Linux 对当前
+/// `arm,pl011` 设备使用 writew()（16 位）；若只接受 4 字节，IMSC 会被误写成 0，
+/// RX 中断永远无法开启。把实际宽度的小端字节复制到 u32，剩余高位自然补零。
+fn mmio_le_u32(data: &[u8]) -> u32 {
+    let mut bytes = [0u8; 4];
+    let n = data.len().min(bytes.len());
+    bytes[..n].copy_from_slice(&data[..n]);
+    u32::from_le_bytes(bytes)
+}
+
 pub struct Pl011 {
     rx: VecDeque<u8>,
     imsc: u32,
@@ -75,6 +85,9 @@ pub struct Pl011 {
     pub irq_injections: u64,
     /// 统计：guest 发出的字符数
     pub tx_count: u64,
+    /// 裸 guest 教学模式打印中断电平；Linux 交互控制台必须关闭，否则逐字符 RX
+    /// 会用两行 IRQ 日志撕碎 shell 的输入和提示符。
+    trace_irqs: bool,
 }
 
 impl Pl011 {
@@ -88,6 +101,7 @@ impl Pl011 {
             shutdown_requested: false,
             irq_injections: 0,
             tx_count: 0,
+            trace_irqs: true,
         }
     }
 
@@ -95,6 +109,11 @@ impl Pl011 {
     pub fn push_input(&mut self, bytes: &[u8]) {
         self.rx.extend(bytes);
         self.update_irq_level();
+    }
+
+    /// Linux 模式用 ttyAMA0 做交互终端，关闭逐字符 IRQ 日志；裸 guest 仍保留教学观测。
+    pub fn set_irq_trace(&mut self, enabled: bool) {
+        self.trace_irqs = enabled;
     }
 
     /// 电平触发中断的核心：任何影响 (RIS & IMSC) 状态的操作之后都要调用。
@@ -136,8 +155,11 @@ pub fn inject_pending_irqs(
         let irq = u32::from(kvm_bindings::KVM_ARM_IRQ_TYPE_SPI)
             << kvm_bindings::KVM_ARM_IRQ_TYPE_SHIFT
             | spi;
-        vm.set_irq_line(irq, level)?; // KVM_IRQ_LINE
-        println!("[toyvmm] IRQ SPI{spi} -> {level}");
+        // KVM_IRQ_LINE
+        vm.set_irq_line(irq, level)?;
+        if s.trace_irqs {
+            println!("[toyvmm] IRQ SPI{spi} -> {level}");
+        }
     }
     Ok(())
 }
@@ -207,7 +229,7 @@ impl MmioDevice for Pl011 {
                 }
             }
             UARTIMSC_OFFSET => {
-                self.imsc = u32::from_le_bytes(data.try_into().unwrap_or([0; 4]));
+                self.imsc = mmio_le_u32(data);
                 self.update_irq_level();
             }
             SHUTDOWN_OFFSET => {
@@ -219,5 +241,17 @@ impl MmioDevice for Pl011 {
                 // 波特率/线控/ICR 等：只接受不解释（真实硬件语义不影响我们的目标）
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mmio_le_u32;
+
+    #[test]
+    fn mmio_value_zero_extends_all_pl011_access_widths() {
+        assert_eq!(mmio_le_u32(&[0x10]), 0x10);
+        assert_eq!(mmio_le_u32(&[0x50, 0x00]), 0x50);
+        assert_eq!(mmio_le_u32(&[0x78, 0x56, 0x34, 0x12]), 0x1234_5678);
     }
 }

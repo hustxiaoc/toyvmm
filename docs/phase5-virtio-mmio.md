@@ -143,10 +143,33 @@ virtio_blk virtio0: [vda] 131072 512-byte logical blocks (67.1 MB/64.0 MiB)
 [initramfs] /dev/vda mounted; executing switch_root
   Phase 5 OK: root switched to virtio-blk ext4
   root=/dev/vda
-  Wrote /phase5-write.txt; PSCI poweroff in 3 seconds.
+  Interactive shell is ready. Try: uname -a; ls /
+  Run 'poweroff -f' when you want to stop the VM.
+~ #
+[用户可以在这里持续执行命令]
+~ # poweroff -f
 [toyvmm] guest system event (reason=1) —— Linux powered off
-[toyvmm] virtio-blk stats: requests=571, read=2177 KiB, written=108 KiB
+[toyvmm] virtio-blk stats: requests=..., read=... KiB, written=... KiB
 ```
+
+`rcS` 返回后 BusyBox init 根据 `/etc/inittab` 启动
+`getty -L -n -l /sbin/interactive-shell 115200 ttyAMA0 dumb`。getty 打开 `ttyAMA0`、建立
+controlling TTY，并用 `-n -l` 跳过用户名/密码直接启动包装脚本；因此不会出现
+`can't access tty`，job control 和终端输入也走正确的串口设备。包装脚本在 controlling TTY
+建立后用 `stty` 预设 80×24 窗口，再 `exec /bin/sh -i`，使行编辑获得稳定的终端布局。ash
+首次显示提示符时仍可能发送 `ESC[6n` 查询光标位置，正常终端模拟器会自动应答；无终端的
+自动化管道测试需要模拟一次应答。这里不用 `askfirst`，所以无需先按回车激活控制台。
+
+inittab 的 `respawn` 表示输入 `exit` 只会结束当前 getty/shell，PID 1 会再次拉起一个新实例。
+VM 不再自动退出，完成实验后请显式运行：
+
+```sh
+poweroff -f
+```
+
+它调用 `reboot(RB_POWER_OFF)`，arm64 Linux 最终发起 PSCI `SYSTEM_OFF`，VMM 收到
+`KVM_EXIT_SYSTEM_EVENT` 后干净退出。若只想强制中止 VMM，也可以在宿主终端按 `Ctrl-C`，但这
+不会给 guest 文件系统正常同步和卸载的机会。
 
 关机后从 host 侧验证写回确实进入 ext4，而不是留在 initramfs 内存中：
 
@@ -174,9 +197,29 @@ cargo test --all-targets
    interrupt status 保持到 ACK，本质是 level-high，FDT 必须写 4。
 3. **SPI 相对号与 INTID 淆乱**：请求已经完成、used ring 已更新，但 Linux 永远收不到通知。
    FDT `<0 34 4>` 指的是 INTID 66；改为 `<0 2 4>` 才与 `KVM_IRQ_LINE` 的 INTID 34 对上。
+4. **shell 能输出却不能输入**：宿主输入已进入 PL011 队列，但 `IMSC=0`，所以没有 RX 中断。
+   Linux PL011 驱动用 16 位 `writew()` 写 IMSC，旧代码却只接受恰好 4 字节，转换失败后静默写 0。
+   `src/serial.rs` 现在把 1/2/4 字节小端 MMIO 值统一零扩展为 `u32`，并用单元测试锁定三种宽度。
 
 这三个现象分别卡在“硬件是否存在”“中断电气语义”“编号命名空间”，也说明排查 virtio 时应按
 transport 探测 → queue notify → used 更新 → IRQ 注入 → guest ACK 的顺序逐段放日志。
+
+### 5.1 交互 shell 实测（2026-12-11）
+
+自动化验收向串口输入以下命令（普通终端可直接键入，不需要脚本）：
+
+```sh
+echo INTERACTIVE_OK
+uname -m
+pwd
+echo persisted-from-shell > /shell-proof.txt
+cat /shell-proof.txt
+poweroff -f
+```
+
+实测看到 `INTERACTIVE_OK`、`aarch64`、`/` 和 `persisted-from-shell`，随后 PSCI 正常关机；host 再用
+`debugfs -R 'cat /shell-proof.txt' assets/rootfs.ext4` 读回 `persisted-from-shell`。这同时验证了宿主
+stdin → InputPump → PL011 RX → SPI33 → ttyAMA0 → ash，以及 shell → ext4 → virtio-blk OUT 两条链。
 
 ## 6. 动手改一改
 

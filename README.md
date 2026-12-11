@@ -35,7 +35,8 @@ make -C guest          # 用 gas 汇编 guest 程序
 
 裸机 guest 预期打印：`Hello, KVM! I am a guest running inside a VM.`
 Linux 模式预期看到 `ttyAMA0` 控制台就绪、`/init` 打印 `Hello from toyvmm! Linux has booted.`，10 秒后自动关机退出。
-阶段 5 模式预期看到 `virtio_blk ... [vda]`、`root=/dev/vda`，写回 ext4 后 3 秒自动关机。
+阶段 5 模式预期看到 `virtio_blk ... [vda]`、`root=/dev/vda`，随后直接进入持久的交互式 shell。
+可执行 `uname -a`、`ls /`、读写文件等命令；完成后运行 `poweroff -f`，经 PSCI 干净关机。
 
 ## 目录结构
 

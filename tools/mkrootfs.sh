@@ -32,13 +32,17 @@ for applet in $("$BUSYBOX" --list); do
     ln -sf busybox "$RAMFS/bin/$applet"
 done
 
-# ext4 上的真正 PID 1：证明已切根、做一次持久写，然后通过 PSCI 关机。
+# ext4 上的真正 PID 1。BusyBox init 先执行 rcS 初始化，再立刻在控制台启动 shell。
+# shell 使用 respawn：即使用户输入 exit，init 也会重新拉起它，VM 会一直可交互，
+# 直到用户明确执行 poweroff -f（reboot syscall -> PSCI SYSTEM_OFF）。
 ln -sf ../bin/busybox "$ROOT/sbin/init"
 mkdir -p "$ROOT/etc/init.d"
 touch "$ROOT/etc/fstab"
 cat > "$ROOT/etc/inittab" <<'INITTAB'
 ::sysinit:/etc/init.d/rcS
-::askfirst:-/bin/sh
+# getty 打开 ttyAMA0 并把它设为 controlling TTY，再免登录启动包装脚本。
+# 直接 respawn /bin/sh 只会继承 /dev/console，ash 会报告 can't access tty，job control 也不可用。
+ttyAMA0::respawn:/bin/getty -L -n -l /sbin/interactive-shell 115200 ttyAMA0 dumb
 ::ctrlaltdel:/bin/umount -a -r
 INITTAB
 cat > "$ROOT/etc/init.d/rcS" <<'RCS'
@@ -51,11 +55,21 @@ echo "  $(uname -sr) on $(uname -m)"
 echo "=============================================="
 date > /phase5-write.txt
 sync
-echo "  Wrote /phase5-write.txt; PSCI poweroff in 3 seconds."
-sleep 3
-poweroff -f
+echo "  Interactive shell is ready. Try: uname -a; ls /"
+echo "  Run 'poweroff -f' when you want to stop the VM."
 RCS
 chmod +x "$ROOT/etc/init.d/rcS"
+
+# 必须在 getty 已经建立 controlling TTY 之后设置窗口尺寸；在 rcS 中对设备节点设置，
+# 会被 getty 随后的 termios 初始化覆盖。这样 shell 至少能获得稳定的 80x24 布局；ash 首次
+# 行编辑仍可能发送 ESC[6n 查询光标位置，正常终端模拟器会自动回复。
+cat > "$ROOT/sbin/interactive-shell" <<'SHELL'
+#!/bin/sh
+stty rows 24 cols 80
+export TERM=dumb
+exec /bin/sh -i
+SHELL
+chmod +x "$ROOT/sbin/interactive-shell"
 
 # initramfs 的 PID 1 只做“过桥”：devtmpfs 创建设备节点，挂载 /dev/vda，移动三个
 # 虚拟文件系统后 switch_root。这样后续 /sbin/init 和文件访问都来自 ext4 块盘。
