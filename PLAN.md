@@ -64,7 +64,7 @@
 
 ## 阶段 3：设备与中断 ✅ 已完成（2026-12-09；2026-12-10 修正环境定性）
 
-产出：`src/{bus,serial,gic}.rs`、`guest/guest_{poll,irq,timer}.bin`、`docs/phase3-devices-and-interrupts.md`（九坑调试档案）、`examples/{gicstate,irqsolo}.rs`（VGIC 观测/注入实验工具）。
+产出：`src/{bus,serial,gic}.rs`、`guest/guest_{poll,irq,timer}.bin`、`docs/phase3-devices-and-interrupts.md`（九坑调试档案）、`examples/{gicstate,irqsolo}.rs`（VGIC 观测/注入实验工具）、`examples/{mmio_poll,pl011_trace,kvm_ioctl,pl011_imsc,pl011_irq_level,linux_irq}.rs`（独立学习实验入口，共享代码在 `examples/common/mod.rs`）。
 验证：轮询回显全链路工作（实测 MMIO ops 8098 / TX 52）；中断代码路径经 VGIC 寄存器读回逐字节验证正确。回归：阶段 2 guest 结果与阶段 2 完全一致（47 MMIO ops）。
 定性修正（2026-12-10）：阶段 4 真实 Linux 证明本机嵌套 KVM 的 vGICv3 + arch_timer PPI 中断**可正常工作**；手写汇编 guest 中断未投递的原因需从 guest 侧 GIC 配置细节复查，非环境缺陷（见阶段 3 文档 §5）。
 

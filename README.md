@@ -38,6 +38,27 @@ Linux 模式预期看到 `ttyAMA0` 控制台就绪、`/init` 打印 `Hello from 
 阶段 5 模式预期看到 `virtio_blk ... [vda]`、`root=/dev/vda`，随后直接进入持久的交互式 shell。
 可执行 `uname -a`、`ls /`、读写文件等命令；完成后运行 `poweroff -f`，经 PSCI 干净关机。
 
+## 独立学习实验
+
+所有命令都在项目根目录执行，详细原理和预期输出见 `docs/phase3-devices-and-interrupts.md` §3.1。
+
+```bash
+# 真实 KVM：轮询统计、PL011 MMIO 跟踪、ioctl 汇总
+(sleep 1; printf 'hiq') | cargo run --example mmio_poll
+(sleep 0.2; printf 'aq') | cargo run --example pl011_trace
+(sleep 1; printf 'hiq') | cargo run --example kvm_ioctl
+
+# 确定性设备状态实验：无需逐行加日志
+cargo run --example pl011_imsc
+cargo run --example pl011_irq_level
+
+# Linux / GIC / FDT 观察入口
+cargo run --example linux_irq
+cargo run --example gicstate
+cargo run --example fdtdump > /tmp/toyvmm.dtb
+dtc -I dtb -O dts /tmp/toyvmm.dtb
+```
+
 ## 目录结构
 
 ```

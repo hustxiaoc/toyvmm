@@ -156,6 +156,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
 
         match vcpu.run() {
             Ok(VcpuExit::MmioWrite(addr, data)) => {
+                //println!("\n[toyvmm] MMIO write at 0x{addr:08x}");
                 mmio_ops += 1;
                 if !bus.dispatch_write(addr, data) {
                     println!("\n[toyvmm] unknown MMIO write at 0x{addr:08x}");
@@ -163,6 +164,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(VcpuExit::MmioRead(addr, data)) => {
                 mmio_ops += 1;
+                //println!("\n[toyvmm] MMIO read at 0x{addr:08x}");
                 if !bus.dispatch_read(addr, data) {
                     println!("\n[toyvmm] unknown MMIO read at 0x{addr:08x}, returning zeros");
                     data.fill(0);

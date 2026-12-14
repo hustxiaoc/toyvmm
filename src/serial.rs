@@ -34,13 +34,45 @@ pub const PL011_MMIO_BASE: u64 = 0x0900_0000;
 /// SPI 编号从 0 对应 INTID 32，所以设备树里要写 `PL011_SPI - 32`。
 pub const PL011_SPI: u32 = 33;
 
-// PL011 寄存器偏移（DDI0183）
+// PL011 寄存器偏移（ARM PrimeCell UART DDI0183）。
+// guest 访问的物理地址 = PL011_MMIO_BASE + 偏移；Bus 去掉基地址后，把偏移交给本设备。
+
+// UARTDR（Data Register，数据寄存器，读写）：CPU 与串口 FIFO 之间的数据入口。
+// 写入时把低 8 位送入 TX FIFO，真实硬件再经 TXD 引脚逐位发出；本实现直接打印到宿主终端。
+// 读取时从 RX FIFO 取出一个字节；真实硬件的 bit8～11 还可报告帧、奇偶、溢出等错误，
+// 本实现只返回低 8 位数据。它负责“搬运数据”，读取本身还可能改变 RX 中断状态。
 const UARTDR_OFFSET: u64 = 0x00;
+
+// UARTFR（Flag Register，标志寄存器，只读）：报告收发器当前状态，供轮询或驱动判断。
+// 关键位：bit3 BUSY=正在发送，bit4 RXFE=RX FIFO 空，bit5 TXFF=TX FIFO 满，
+// bit6 RXFF=RX FIFO 满，bit7 TXFE=TX FIFO 空。例如发送前可等 TXFF=0，接收前可等 RXFE=0。
+// 本实现发送立即完成，所以 TXFE 恒为 1；RXFE 则由 RX 队列是否为空动态决定。
 const UARTFR_OFFSET: u64 = 0x18;
+
+// UARTIMSC（Interrupt Mask Set/Clear，中断屏蔽寄存器，读写）：决定哪些硬件事件能通知 CPU。
+// 注意这里“置 1”是允许对应中断，不是把它关掉；bit4 RXIM 控制接收中断。
+// RIS 仍记录未屏蔽的原始事件，IMSC 只参与计算 MIS：MIS = RIS & IMSC。
+// Linux 用 16 位 writew() 写它，因此写入路径必须正确处理访问宽度。
 const UARTIMSC_OFFSET: u64 = 0x38;
+
+// UARTRIS（Raw Interrupt Status，原始中断状态寄存器，只读）：不受 IMSC 屏蔽影响。
+// bit4 RXRIS=1 表示存在接收事件；即使软件关闭了 RXIM，也能从这里看到硬件事件。
+// 本实现把它派生为“RX 队列非空”，不保存一个需要手动清除的独立标志位。
 const UARTRIS_OFFSET: u64 = 0x3c;
+
+// UARTMIS（Masked Interrupt Status，屏蔽后中断状态寄存器，只读）：值为 RIS & IMSC。
+// bit4 RXMIS=1 表示“有 RX 事件，而且 RX 中断已允许”，此时串口应向 GIC 拉高中断线。
+// 驱动可在中断处理函数中读它确认本设备是否是中断来源；本实现由队列和 IMSC 即时计算。
 const UARTMIS_OFFSET: u64 = 0x40;
+
+// 【教学扩展，非 PL011 标准寄存器】0x10 在 DDI0183 中属于保留区域。
+// 本实现借它提供简单的关机接口：裸 guest 写入 0x1 后，VMM 退出运行循环。
+// 真实 PL011 没有这个语义，不能把它当作可移植的硬件关机方法；Linux 关机应走 PSCI。
 const SHUTDOWN_OFFSET: u64 = 0x10;
+
+// PrimeCell 标识寄存器区的起始偏移，不是单个寄存器：0xFE0～0xFEC 为 PeriphID0～3，
+// 0xFF0～0xFFC 为 CellID0～3，均为只读且每个寄存器仅低 8 位有效。
+// 它们像设备的“型号与身份证”：Linux AMBA 总线读取这些值来识别 PL011 并匹配驱动。
 const PERIPH_ID_START: u64 = 0xfe0;
 
 // PrimeCell 识别寄存器（ARM DDI0183 §3.3，偏移 0xfe0-0xffc，每寄存器仅低 8 位有效）：

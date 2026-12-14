@@ -82,6 +82,74 @@ printf 'hiq' | ./target/debug/toyvmm guest/guest_poll.bin   # 管道喂输入
 
 轮询模式实测：banner 后输入 `hiq` → 回显 `hi` → 干净退出，统计 `MMIO ops 8098, TX chars 52`。
 
+### 3.1 独立观测实验入口
+
+这些入口把“改主程序、加临时打印、跑完再恢复”变成可重复实验。所有命令均在项目根目录执行；
+`examples/common/mod.rs` 是前三个入口共用的最小 KVM 运行器，不是独立实验。
+
+| 入口 | 直接运行命令 | 主要观察点 |
+|---|---|---|
+| 轮询统计 | `(sleep 1; printf 'hiq') \| cargo run --example mmio_poll` | `UARTFR` 的读取次数、总 MMIO 数 |
+| MMIO 跟踪 | `(sleep 0.2; printf 'aq') \| cargo run --example pl011_trace` | DR 读写、关机寄存器写入及访问宽度 |
+| ioctl 汇总 | `(sleep 1; printf 'hiq') \| cargo run --example kvm_ioctl` | `KVM_RUN` 等 ioctl 次数；需安装 strace |
+| IMSC 屏蔽 | `cargo run --example pl011_imsc` | `RIS`、`MIS` 与中断线的区别 |
+| 电平状态机 | `cargo run --example pl011_irq_level` | 高电平保持、读空 RX 后拉低 |
+| Linux 中断 | `cargo run --example linux_irq` | guest 的 `/proc/interrupts`、`ttyAMA0` |
+| vGIC 状态 | `cargo run --example gicstate` | pending/active、使能、路由和触发方式 |
+| FDT 反编译 | `cargo run --example fdtdump > /tmp/toyvmm.dtb && dtc -I dtb -O dts /tmp/toyvmm.dtb` | `reg`、`<0 1 4>` 中断三元组 |
+
+`mmio_poll` 使用真实 KVM 和 `guest/guest_poll.bin`。延迟一秒输入时，guest 会在
+`guest/guest_poll.s:22-24` 空轮询 `UARTFR`；退出时按方向和偏移打印计数，因此能看到
+等待输入如何转化成大量 `KVM_EXIT_MMIO`。次数与机器速度有关，关注数量级而非固定值。
+
+`pl011_trace` 复用同一个真实 VM，但打印每次非 `UARTFR` 的 MMIO 访问。过滤 `0x18`
+是为了避免空轮询淹没关键事件。将 stderr 存文件可以把 VMM 跟踪与 guest 串口输出分开：
+
+```bash
+(sleep 0.2; printf 'aq') | cargo run --example pl011_trace 2>/tmp/pl011.trace
+cat /tmp/pl011.trace
+```
+
+预期看到读 `DR(0x00)` 取走 `a`、写 `DR` 回显、最后写教学关机偏移 `0x10`。
+
+`kvm_ioctl` 的父进程通过 `strace -f -e trace=ioctl` 启动自身子进程；只有带
+`TOYVMM_IOCTL_CHILD=1` 的子进程运行 VM，避免递归。退出后分别统计 `KVM_RUN`、内存注册、
+vCPU 初始化等调用次数，完整跟踪保存在 `/tmp/toyvmm-ioctl-full.txt`。把它与
+`examples/common/mod.rs` 的 KVM 调用点逐行对照。
+
+`pl011_imsc` 和 `pl011_irq_level` 直接调用 `src/serial.rs` 的同一个 `Pl011` 类型，
+不启动 KVM，因此输出完全确定。前者应依次看到：
+
+```text
+收到 A，但 RXIM=0: RIS=0x10, MIS=0x00
+打开 RXIM 后:      RIS=0x10, MIS=0x10
+再次关闭 RXIM:     RIS=0x10, MIS=0x00
+```
+
+后者应看到：RX 中有 A/B 时只产生一次拉高；高电平期间收到 C 不产生新事件；读走 A
+后仍无变化；读空 B/C 后才产生 `INTID=33, level=false`。这说明电平表示持续状态。
+
+`linux_irq` 使用阶段 5 的交互式 rootfs。进入 shell 后执行：
+
+```sh
+cat /proc/interrupts
+dmesg | grep -Ei 'pl011|ttyAMA|gic'
+readlink -f /sys/class/tty/ttyAMA0/device
+poweroff -f
+```
+
+多输入几个字符后再次读取 `/proc/interrupts`，比较 `ttyAMA0` 对应计数，并与 VMM 的
+`push_input → RX 队列 → INTID 33 → UARTDR` 路径对照。
+
+#### 两个故意改坏的实验
+
+1. **IMSC 永久屏蔽**：临时把 `src/serial.rs` 的 `UARTIMSC_OFFSET` 写分支改为
+   `self.imsc = 0; self.update_irq_level();`，再运行 `pl011_imsc`。预期打开 RXIM 后
+   `MIS` 仍为 0，且没有拉高事件。手工恢复原赋值后再验证一次。
+2. **遗漏电平重算**：临时删除 `src/serial.rs` 的 `UARTDR_OFFSET` 读分支末尾的
+   `self.update_irq_level();`，再运行 `pl011_irq_level`。预期最后队列虽已空，仍没有
+   拉低事件，VMM/Guest 若继续运行就会看到中断线卡在高位。手工恢复该行后回归。
+
 ## 4. 调试档案：九个真实的坑
 
 按发现顺序排列，每个都是通用工程能力：
