@@ -20,7 +20,7 @@ use kvm_bindings::{
     KVM_REG_ARM64_SYSREG_OP2_SHIFT, KVM_REG_ARM_CORE, KVM_REG_SIZE_U64, KVM_SYSTEM_EVENT_RESET,
     KVM_SYSTEM_EVENT_SHUTDOWN,
 };
-use kvm_ioctls::{Kvm, VcpuExit, VcpuFd};
+use kvm_ioctls::{IoEventAddress, Kvm, NoDatamatch, VcpuExit, VcpuFd};
 
 use crate::bus::Bus;
 use crate::fdt::build_fdt;
@@ -28,6 +28,7 @@ use crate::gic;
 use crate::serial::{self, Pl011};
 use crate::term::{self, InputPump, RawModeGuard};
 use crate::virtio_blk::{self, VirtioBlock};
+use crate::virtio_net::{self, NetRuntime, VirtioNet};
 
 // ---- Linux 模式布局（512 MiB RAM：[0x40000000, 0x60000000)）----
 const LINUX_RAM_START: u64 = 0x4000_0000;
@@ -69,6 +70,7 @@ struct Machine {
     bus: Bus,
     serial: Arc<Mutex<Pl011>>,
     block: Option<Arc<Mutex<VirtioBlock>>>,
+    net: Option<Arc<Mutex<VirtioNet>>>,
 }
 
 /// 主线程用来踢醒一个可能阻塞在 KVM_RUN 中的 vCPU。
@@ -230,10 +232,11 @@ fn run_vcpu(
 }
 
 pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
-    // ---- 参数：--kernel <path> --initrd <path> [--disk <path>] [--irq] [--smp N] ----
+    // ---- 参数：--kernel <path> --initrd <path> [--disk <path>] [--tap <name>] [--irq] [--smp N] ----
     let mut kernel_path: Option<String> = None;
     let mut initrd_path: Option<String> = None;
     let mut disk_path: Option<String> = None;
+    let mut tap_name: Option<String> = None;
     let mut irq_mode = false;
     let mut smp_count = 1usize;
     let mut it = args.iter().skip(1);
@@ -242,6 +245,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--kernel" => kernel_path = it.next().cloned(),
             "--initrd" => initrd_path = it.next().cloned(),
             "--disk" => disk_path = it.next().cloned(),
+            "--tap" => tap_name = Some(it.next().ok_or("--tap 缺少接口名")?.clone()),
             "--irq" => irq_mode = true,
             "--smp" => {
                 let value = it.next().ok_or("--smp 缺少 vCPU 数量")?;
@@ -259,6 +263,9 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     if smp_count > 1 && !irq_mode {
         return Err("SMP 需要 --irq：次要 vCPU 的 timer 与 IPI 都依赖 vGIC".into());
+    }
+    if tap_name.is_some() && !irq_mode {
+        return Err("virtio-net 需要 --irq：收包完成必须通过 vGIC 通知 guest".into());
     }
 
     let _raw = RawModeGuard::new();
@@ -371,6 +378,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         CMDLINE,
         &mpidrs,
         disk_path.is_some(),
+        tap_name.is_some(),
     );
     unsafe {
         std::ptr::copy_nonoverlapping(
@@ -440,11 +448,48 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         None
     };
 
+    // ---- virtio-net + TAP（可选）----
+    // TAP 必须已由 host 配好地址并处于 UP；toyvmm 只拥有数据 fd，不偷偷修改宿主路由。
+    let (net_dev, net_runtime) = if let Some(name) = tap_name {
+        let tap = virtio_net::open_tap(&name)?;
+        let mac = [0x02, 0xfc, 0x00, 0x00, 0x00, 0x01]; // 本地管理、单播 MAC
+        let net = Arc::new(Mutex::new(VirtioNet::new(
+            host_mem,
+            LINUX_RAM_START,
+            LINUX_RAM_SIZE,
+            mac,
+        )));
+        let runtime = NetRuntime::start(net.clone(), tap)?;
+        // KVM_IOEVENTFD：guest 写 QueueNotify(0x50) 时直接增加 eventfd，vCPU 不退出。
+        vm.register_ioevent(
+            &runtime.kick_evt,
+            &IoEventAddress::Mmio(virtio_net::QUEUE_NOTIFY_ADDR),
+            NoDatamatch,
+        )?;
+        // KVM_IRQFD：aarch64 这里传 GSI=3（SPI35 相对 INTID32 的编号），不是
+        // KVM_IRQ_LINE 所需的实际 INTID35；worker 写 eventfd 后 KVM 注入边沿脉冲。
+        vm.register_irqfd(&runtime.irq_evt, virtio_net::VIRTIO_NET_GSI)?;
+        bus.register(
+            virtio_net::VIRTIO_NET_MMIO_BASE,
+            virtio_net::VIRTIO_NET_MMIO_SIZE,
+            net.clone(),
+        );
+        println!(
+            "[toyvmm] virtio-net: TAP {name}, MAC 02:fc:00:00:00:01 at MMIO 0x{:08x}, SPI{} (ioeventfd + irqfd)",
+            virtio_net::VIRTIO_NET_MMIO_BASE,
+            virtio_net::VIRTIO_NET_SPI
+        );
+        (Some(net), Some(runtime))
+    } else {
+        (None, None)
+    };
+
     let machine = Arc::new(Machine {
         vm,
         bus,
         serial: serial_dev,
         block: block_dev,
+        net: net_dev,
     });
     let controls = Arc::new(
         vcpus
@@ -512,6 +557,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     controls[0].deactivate();
 
+    // vCPU 全停后再停止网络 worker，避免它继续改 guest RAM 中的 used ring。
+    if let Some(runtime) = net_runtime {
+        runtime.stop()?;
+    }
+
     if let Some(block) = &machine.block {
         let b = block.lock().unwrap();
         println!(
@@ -519,6 +569,13 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             b.requests,
             b.bytes_read / 1024,
             b.bytes_written / 1024
+        );
+    }
+    if let Some(net) = &machine.net {
+        let n = net.lock().unwrap();
+        println!(
+            "[toyvmm] virtio-net stats: rx={} frames/{} bytes (dropped {}), tx={} frames/{} bytes",
+            n.rx_frames, n.rx_bytes, n.rx_dropped, n.tx_frames, n.tx_bytes
         );
     }
     println!("[toyvmm] === VM stopped ===");

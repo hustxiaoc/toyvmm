@@ -20,6 +20,7 @@ fn main() {
         "console=ttyAMA0",
         &mpidrs,
         true,
+        true,
     );
     std::io::stdout().write_all(&fdt).unwrap();
 }

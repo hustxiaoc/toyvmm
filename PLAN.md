@@ -27,6 +27,7 @@
 | 4 | 引导真实 Linux：FDT + kernel + initrd | **boot 出 Linux shell（最终目标核心）** | `arch/aarch64/fdt.rs` `layout.rs` `builder.rs` |
 | 5 | virtio-mmio 块设备 + 收官 | 可挂载 rootfs 的完整 microVM + 架构总结 | `devices/virtio/` |
 | 6 | SMP 多 vCPU | `--smp N` + 每核一线程 + PSCI CPU 上下线 + 并发安全设备 | `arch/aarch64/vcpu.rs` `fdt.rs` `vstate/vcpu.rs` |
+| 7 | virtio-net + 事件驱动设备线程 | TAP 双向 ICMP/TCP + ioeventfd/irqfd + epoll worker | `devices/virtio/net/` `device_manager/mmio.rs` |
 
 ## 阶段 1：第一性原理（理论，不动手）
 
@@ -134,6 +135,26 @@ Linux 的 PSCI `CPU_ON/CPU_OFF` 由 KVM 在内核处理，只有 CPU0 由 VMM �
 绑定 4 个 CPU 并行执行循环、64 MiB 裸盘读取与文件写入全部成功，host `debugfs`
 读回持久文件。CPU1 下线/重新上线后 `nproc` 依次从 2 → 1 → 2。
 `--smp 1` 与裸 guest 回归通过（仍为 47 MMIO ops / 46 TX chars）。
+
+## 阶段 7：virtio-net + TAP + 事件驱动设备线程 ✅ 已完成（2026-12-15）
+
+目标：增加单 RX/TX queue 的 modern virtio-net，以 TAP 连接 host；把 QueueNotify 从 vCPU
+MMIO exit 快路径移到 KVM ioeventfd，并用独立 epoll worker 同时等待 guest kick、host frame
+与停止事件，完成后经 KVM irqfd 注入边沿 SPI。
+
+产出：`src/virtio.rs`（block/net 共用 GPA 边界、descriptor chain 与 split queue）、
+`src/virtio_net.rs`（MAC feature、12 字节 modern header、RX/TX、TAP、eventfd/epoll worker）、
+`src/linux.rs` 的 `--tap` 接线、`src/fdt.rs` 网卡节点、`tools/setup-tap.sh`、
+`docs/phase7-virtio-net.md`。
+
+验证：`cargo test --all-targets` 5 项通过；真实 Linux 7.0.14 `--smp 4` 识别 eth0，
+guest→host 与 host→guest ping 均 3/3，host curl guest BusyBox HTTP 返回 `phase7-http-ok`；
+virtio1 显示 `GICv3 35 Edge`。关机汇总 RX 14 帧/1155 bytes、TX 22 帧/1949 bytes，
+virtio-blk 同时完成 504 个请求。
+
+关键踩坑：aarch64 `KVM_IRQFD` 使用相对 SPI GSI（INTID35 传 3），不同于
+`KVM_IRQ_LINE` 的实际 INTID；普通 irqfd 必须在 FDT 声明 edge-rising；modern
+`virtio_net_hdr_v1` 是 12 字节，误用 legacy 10 字节会让 Ethernet MAC 错移而导致 ARP 失败。
 
 ## 资源
 

@@ -175,6 +175,7 @@ pub fn build_fdt(
     cmdline: &str,
     vcpu_mpidrs: &[u64],
     has_virtio_blk: bool,
+    has_virtio_net: bool,
 ) -> Vec<u8> {
     assert!(!vcpu_mpidrs.is_empty(), "FDT 至少需要一个 vCPU");
     const GIC_PHANDLE: u32 = 2; // 1 留给 uartclk
@@ -301,6 +302,31 @@ pub fn build_fdt(
             "interrupts",
             &[0, crate::virtio_blk::VIRTIO_BLK_SPI - 32, 4],
         );
+        f.end_node();
+    }
+
+    // ---- virtio-mmio network ----
+    // 与 block 使用不同 MMIO slot 和 SPI。Linux 仅凭同一个 "virtio,mmio"
+    // compatible 先绑定 transport，再读取 DeviceID=1 加载 virtio_net 驱动。
+    if has_virtio_net {
+        f.begin_node(&format!(
+            "virtio_mmio@{:x}",
+            crate::virtio_net::VIRTIO_NET_MMIO_BASE
+        ));
+        f.property_string("compatible", "virtio,mmio");
+        f.property_array_u32(
+            "reg",
+            &[
+                (crate::virtio_net::VIRTIO_NET_MMIO_BASE >> 32) as u32,
+                crate::virtio_net::VIRTIO_NET_MMIO_BASE as u32,
+                0,
+                crate::virtio_net::VIRTIO_NET_MMIO_SIZE as u32,
+            ],
+        );
+        // GIC DT binding：0=SPI、3 表示 INTID 35、1=edge-rising。普通 KVM irqfd
+        // 每次 eventfd write 产生一个脉冲，没有对应的 deassert 路径，所以必须声明边沿；
+        // 这与 block 的 KVM_IRQ_LINE level-high（显式 true/false）恰好形成对照。
+        f.property_array_u32("interrupts", &[0, crate::virtio_net::VIRTIO_NET_GSI, 1]);
         f.end_node();
     }
 

@@ -2,8 +2,8 @@
 //!
 //! 两种模式：
 //!   toyvmm <guest.bin> [--irq]                 裸 guest 模式（阶段 2/3）
-//!   toyvmm --kernel Image --initrd x.cpio.gz [--disk rootfs.ext4] [--irq] [--smp N]
-//!       Linux 引导模式（阶段 4～6，见 linux.rs）
+//!   toyvmm --kernel Image --initrd x.cpio.gz [--disk rootfs.ext4] [--tap tap0] [--irq] [--smp N]
+//!       Linux 引导模式（阶段 4～7，见 linux.rs）
 //!
 //! 裸 guest 模式的整机创建与运行循环在本文件；共享件在 term.rs（终端/信号）。
 
