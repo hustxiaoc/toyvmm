@@ -26,6 +26,7 @@
 | 3 | 设备模型：PL011 串口 + GICv3 | 双向交互串口、中断注入实验 | `arch/aarch64/gic/` `vstate/bus.rs` |
 | 4 | 引导真实 Linux：FDT + kernel + initrd | **boot 出 Linux shell（最终目标核心）** | `arch/aarch64/fdt.rs` `layout.rs` `builder.rs` |
 | 5 | virtio-mmio 块设备 + 收官 | 可挂载 rootfs 的完整 microVM + 架构总结 | `devices/virtio/` |
+| 6 | SMP 多 vCPU | `--smp N` + 每核一线程 + PSCI CPU 上下线 + 并发安全设备 | `arch/aarch64/vcpu.rs` `fdt.rs` `vstate/vcpu.rs` |
 
 ## 阶段 1：第一性原理（理论，不动手）
 
@@ -114,6 +115,25 @@ controlling TTY，并免登录启动设置 80×24 窗口的 `/sbin/interactive-s
 重新拉起，只有显式运行 `poweroff -f` 才通过 PSCI `SYSTEM_OFF` 停止 VM。
 实测串口命令 `echo`、`uname -m`、`pwd`、文件写入/读回均成功，host 侧 `debugfs` 也能读回
 `/shell-proof.txt`；同时修复 Linux 以 16 位 `writew()` 写 PL011 IMSC 时被旧代码误清零的问题。
+
+## 阶段 6：SMP 多 vCPU ✅ 已完成（2026-12-15）
+
+目标：把单 vCPU Linux microVM 扩展为 SMP，并保持 PL011、virtio-blk 与 PSCI 关机正确。
+
+产出：`src/linux.rs`（`--smp 1..=32`、每 vCPU 一个宿主线程、PSCI 初始化、
+`immediate_exit + tgkill` 整机停止）、`src/fdt.rs`（按真实 MPIDR 生成 CPU 节点、
+按 vCPU 数扩展 GICR）、`src/bus.rs`（`Arc<Mutex<_>>` 设备共享与并发单元测试）、
+`docs/phase6-smp.md`。`examples/fdtdump.rs` 支持 `--smp N` 观测设备树。
+
+关键结论：次要 vCPU 在 `KVM_ARM_VCPU_INIT` 时设置 `KVM_ARM_VCPU_POWER_OFF`；
+Linux 的 PSCI `CPU_ON/CPU_OFF` 由 KVM 在内核处理，只有 CPU0 由 VMM 设置 Image 入口。
+每核 GIC redistributor 占 128 KiB，FDT GICR 长度必须为 `N × 0x20000`。
+
+验证：`cargo test --all-targets` 3 项测试通过；真实 Linux `--smp 4` 报告
+`smp: Brought up 1 node, 4 CPUs`，`nproc` 与 `/proc/cpuinfo` 均为 4。
+绑定 4 个 CPU 并行执行循环、64 MiB 裸盘读取与文件写入全部成功，host `debugfs`
+读回持久文件。CPU1 下线/重新上线后 `nproc` 依次从 2 → 1 → 2。
+`--smp 1` 与裸 guest 回归通过（仍为 47 MMIO ops / 46 TX chars）。
 
 ## 资源
 

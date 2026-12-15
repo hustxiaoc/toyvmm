@@ -4,11 +4,10 @@
 //! 1. 按 MMIO 方向和寄存器偏移统计访问次数；
 //! 2. 可选的 PL011 读写跟踪（过滤高频 UARTFR 轮询）。
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use kvm_bindings::{
     kvm_userspace_memory_region, kvm_vcpu_init, KVM_REG_ARM64, KVM_REG_ARM_CORE, KVM_REG_SIZE_U64,
@@ -107,7 +106,7 @@ pub fn run_poll_guest(image_path: &str, trace: bool) -> Result<(), Box<dyn Error
 
     let mut bus = Bus::new();
     // spi=None：本实验专注 MMIO；没有 vGIC 时也不会尝试注入中断。
-    let serial = Rc::new(RefCell::new(Pl011::new(None)));
+    let serial = Arc::new(Mutex::new(Pl011::new(None)));
     bus.register(PL011_MMIO_BASE, 0x1000, serial.clone());
 
     let mut accesses = BTreeMap::<String, u64>::new();
@@ -117,7 +116,7 @@ pub fn run_poll_guest(image_path: &str, trace: bool) -> Result<(), Box<dyn Error
     loop {
         let bytes = input.drain();
         if !bytes.is_empty() {
-            serial.borrow_mut().push_input(&bytes);
+            serial.lock().unwrap().push_input(&bytes);
         }
 
         // KVM_RUN：进入 guest，直到 MMIO、系统事件或信号等原因退出。
@@ -159,7 +158,7 @@ pub fn run_poll_guest(image_path: &str, trace: bool) -> Result<(), Box<dyn Error
             Ok(other) => return Err(format!("unhandled vCPU exit: {other:?}").into()),
         }
 
-        if serial.borrow().shutdown_requested {
+        if serial.lock().unwrap().shutdown_requested {
             break;
         }
     }
@@ -171,7 +170,7 @@ pub fn run_poll_guest(image_path: &str, trace: bool) -> Result<(), Box<dyn Error
     eprintln!(
         "[实验] 总 MMIO={}，串口 TX 字符={}",
         accesses.values().sum::<u64>(),
-        serial.borrow().tx_count
+        serial.lock().unwrap().tx_count
     );
     Ok(())
 }

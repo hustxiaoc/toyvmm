@@ -72,7 +72,9 @@ const VIRTIO_MMIO_INT_VRING: u32 = 1;
 
 #[derive(Clone, Copy)]
 struct GuestMemory {
-    host_addr: *mut u8,
+    // 用整数保存映射地址，使设备可以安全地移动到 vCPU 线程；映射本身由 linux::run
+    // 保持到所有线程 join 之后。地址不拥有内存，也不能脱离这台 VM 单独使用。
+    host_addr: usize,
     guest_start: u64,
     size: usize,
 }
@@ -97,9 +99,15 @@ impl GuestMemory {
 
     fn read(&self, gpa: u64, data: &mut [u8]) -> io::Result<()> {
         let off = self.range_offset(gpa, data.len())?;
-        // SAFETY：range_offset 已验证整个区间落在仍存活的 guest RAM mmap 内；主循环单线程访问。
+        // SAFETY：range_offset 已验证整个区间落在仍存活的 guest RAM mmap 内；
+        // linux::run 会保持映射直到所有 vCPU 线程退出。guest 与 VMM 对 RAM 的并发
+        // 本来就是 KVM 共享内存边界，virtqueue 状态则由设备 Mutex 串行化。
         unsafe {
-            std::ptr::copy_nonoverlapping(self.host_addr.add(off), data.as_mut_ptr(), data.len())
+            std::ptr::copy_nonoverlapping(
+                (self.host_addr as *const u8).add(off),
+                data.as_mut_ptr(),
+                data.len(),
+            )
         };
         Ok(())
     }
@@ -108,7 +116,11 @@ impl GuestMemory {
         let off = self.range_offset(gpa, data.len())?;
         // SAFETY：同 read；源和目标分别来自 Rust buffer 与 guest mmap，不重叠。
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), self.host_addr.add(off), data.len())
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                (self.host_addr as *mut u8).add(off),
+                data.len(),
+            )
         };
         Ok(())
     }
@@ -193,7 +205,7 @@ impl VirtioBlock {
         }
         Ok(Self {
             mem: GuestMemory {
-                host_addr: host_mem,
+                host_addr: host_mem as usize,
                 guest_start,
                 size: guest_size,
             },
@@ -579,13 +591,12 @@ impl MmioDevice for VirtioBlock {
 /// 将 virtio 中断状态的电平变化提交给 KVM。底层 ioctl 是 KVM_IRQ_LINE。
 pub fn inject_pending_irq(
     vm: &kvm_ioctls::VmFd,
-    block: &std::rc::Rc<std::cell::RefCell<VirtioBlock>>,
+    block: &std::sync::Arc<std::sync::Mutex<VirtioBlock>>,
 ) -> Result<(), kvm_ioctls::Error> {
     loop {
-        // 把 RefMut 限定在这个小作用域内；若用 `while let block.borrow_mut()...`，
-        // 条件临时值会活到整个循环体结束，下面读取统计时就会触发 RefCell 重借 panic。
+        // 只在取出事件时持有设备锁，KVM_IRQ_LINE 期间允许其他 vCPU 访问设备。
         let (level, requests) = {
-            let mut b = block.borrow_mut();
+            let mut b = block.lock().unwrap();
             let Some(level) = b.drain_irq_event() else {
                 break;
             };
@@ -596,8 +607,8 @@ pub fn inject_pending_irq(
             | VIRTIO_BLK_SPI;
         // KVM_IRQ_LINE
         vm.set_irq_line(irq, level)?;
-                                      // 前几笔请求保留电平变化教学日志；文件系统启动后会产生数百笔 I/O，继续逐笔
-                                      // 打印只会淹没 guest 控制台，完整数量由退出时的统计汇总体现。
+        // 前几笔请求保留电平变化教学日志；文件系统启动后会产生数百笔 I/O，继续逐笔
+        // 打印只会淹没 guest 控制台，完整数量由退出时的统计汇总体现。
         if requests <= 8 {
             println!("[toyvmm][virtio-blk] IRQ INTID {VIRTIO_BLK_SPI} -> {level}");
         }

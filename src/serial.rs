@@ -180,9 +180,9 @@ impl Pl011 {
 /// 对应内核头文件 arch/arm64/include/uapi/asm/kvm.h 的 KVM_ARM_IRQ_SPI() 宏。
 pub fn inject_pending_irqs(
     vm: &kvm_ioctls::VmFd,
-    serial: &std::rc::Rc<std::cell::RefCell<Pl011>>,
+    serial: &std::sync::Arc<std::sync::Mutex<Pl011>>,
 ) -> Result<(), kvm_ioctls::Error> {
-    let mut s = serial.borrow_mut();
+    let mut s = serial.lock().unwrap();
     while let Some((spi, level)) = s.drain_irq_event() {
         let irq = u32::from(kvm_bindings::KVM_ARM_IRQ_TYPE_SPI)
             << kvm_bindings::KVM_ARM_IRQ_TYPE_SHIFT

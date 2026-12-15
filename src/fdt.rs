@@ -161,7 +161,7 @@ impl FdtWriter {
 ///   chosen       启动参数、stdout、initrd 范围（内核最依赖的节点）
 ///   aliases      serial0 → 控制台设备
 ///   memory       物理内存（reg = <起始高32 起始低32 大小高32 大小低32>）
-///   cpus/cpu@0   CPU + PSCI 启动方法
+///   cpus/cpu@N   每个 vCPU 的 MPIDR affinity + PSCI 启动方法
 ///   psci         电源标准接口（关机/重启/核启动都靠它）
 ///   intc         GICv3 中断控制器（phandle=1，其它节点用 interrupt-parent 引用）
 ///   timer        ARM 通用定时器（4 个 PPI）
@@ -173,8 +173,10 @@ pub fn build_fdt(
     initrd_start: u64,
     initrd_end: u64,
     cmdline: &str,
+    vcpu_mpidrs: &[u64],
     has_virtio_blk: bool,
 ) -> Vec<u8> {
+    assert!(!vcpu_mpidrs.is_empty(), "FDT 至少需要一个 vCPU");
     const GIC_PHANDLE: u32 = 2; // 1 留给 uartclk
     const UART_PHANDLE: u32 = 3;
     const CLK_PHANDLE: u32 = 1;
@@ -225,12 +227,18 @@ pub fn build_fdt(
     f.begin_node("cpus");
     f.property_u32("#address-cells", 1);
     f.property_u32("#size-cells", 0);
-    f.begin_node("cpu@0");
-    f.property_string("device_type", "cpu");
-    f.property_string("compatible", "arm,armv8");
-    f.property_u32("reg", 0);
-    f.property_string("enable-method", "psci");
-    f.end_node();
+    for mpidr in vcpu_mpidrs {
+        // MPIDR_EL1 的 Aff0/Aff1/Aff2 是低 24 位；bit31 是 ARM 规定的
+        // 单核/多核标志，不属于 CPU 编号。FDT reg 只描述 affinity。
+        let affinity = (*mpidr & 0x00ff_ffff) as u32;
+        f.begin_node(&format!("cpu@{affinity:x}"));
+        f.property_string("device_type", "cpu");
+        f.property_string("compatible", "arm,armv8");
+        f.property_u32("reg", affinity);
+        // 次要 CPU 上电时保持 POWER_OFF，Linux 通过 PSCI CPU_ON 唤醒它们。
+        f.property_string("enable-method", "psci");
+        f.end_node();
+    }
     f.end_node();
 
     // ---- psci ----
@@ -247,7 +255,10 @@ pub fn build_fdt(
     f.property_null("interrupt-controller");
     f.property_u32("#interrupt-cells", 3); // <类型 号 触发方式>
     f.property_u32("phandle", GIC_PHANDLE);
-    // reg = <GICD 地址+长度>, <GICR 地址+长度>（每个 u64 用 2 个 cell）
+    // reg = <GICD 地址+长度>, <GICR 地址+长度>（每个 u64 用 2 个 cell）。
+    // GICv3 每个 vCPU 占 RD_base(64 KiB) + SGI_base(64 KiB)，所以区域必须
+    // 随 vCPU 数增长；仍写死 128 KiB 会让 Linux 找不到次要 CPU 的 redistributor。
+    let redist_size = 0x2_0000u64 * vcpu_mpidrs.len() as u64;
     f.property_array_u32(
         "reg",
         &[
@@ -257,8 +268,8 @@ pub fn build_fdt(
             0x1_0000, // distributor：64 KiB
             (crate::gic::GICR_BASE >> 32) as u32,
             crate::gic::GICR_BASE as u32,
-            0,
-            0x2_0000, // redistributor（1 个 vCPU）：2×64 KiB
+            (redist_size >> 32) as u32,
+            redist_size as u32,
         ],
     );
     f.end_node();

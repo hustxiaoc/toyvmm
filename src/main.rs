@@ -2,15 +2,14 @@
 //!
 //! 两种模式：
 //!   toyvmm <guest.bin> [--irq]                 裸 guest 模式（阶段 2/3）
-//!   toyvmm --kernel Image --initrd x.cpio.gz [--irq]   Linux 引导模式（阶段 4，见 linux.rs）
+//!   toyvmm --kernel Image --initrd x.cpio.gz [--disk rootfs.ext4] [--irq] [--smp N]
+//!       Linux 引导模式（阶段 4～6，见 linux.rs）
 //!
 //! 裸 guest 模式的整机创建与运行循环在本文件；共享件在 term.rs（终端/信号）。
 
-
-use std::cell::RefCell;
 use std::error::Error;
 use std::fs;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use kvm_bindings::{
     kvm_userspace_memory_region, kvm_vcpu_init, KVM_REG_ARM64, KVM_REG_ARM_CORE,
@@ -133,7 +132,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
     // 设备总线：PL011 串口（含关机寄存器 @0x10 教学扩展）
     // ------------------------------------------------------------------
     let mut bus = Bus::new();
-    let serial = Rc::new(RefCell::new(Pl011::new(if irq_mode {
+    let serial = Arc::new(Mutex::new(Pl011::new(if irq_mode {
         Some(toyvmm::serial::PL011_SPI)
     } else {
         None
@@ -150,7 +149,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
         // 【时序关键】收输入后立刻注入中断——注入与 KVM_RUN 之间不能隔任何东西。
         let bytes = input.drain();
         if !bytes.is_empty() {
-            serial.borrow_mut().push_input(&bytes);
+            serial.lock().unwrap().push_input(&bytes);
         }
         toyvmm::serial::inject_pending_irqs(&vm, &serial)?;
 
@@ -183,13 +182,13 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
         // MMIO 访问可能改变设备电平（guest 读走数据 / 改写 IMSC）
         toyvmm::serial::inject_pending_irqs(&vm, &serial)?;
 
-        if serial.borrow().shutdown_requested {
+        if serial.lock().unwrap().shutdown_requested {
             println!("\n[toyvmm] guest requested shutdown");
             break;
         }
     }
 
-    let s = serial.borrow();
+    let s = serial.lock().unwrap();
     println!(
         "[toyvmm] === guest exited: MMIO ops {mmio_ops}, TX chars {}, IRQ injections {} ===",
         s.tx_count, s.irq_injections
