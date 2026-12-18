@@ -99,7 +99,7 @@ chmod +x "$RAMFS/init"
 # 64 MiB 方便观察又足够装 busybox；mkfs.ext4 -d 无需 loop mount/root 权限。
 mkdir -p "$(dirname "$ROOTFS_OUT")" "$(dirname "$INITRD_OUT")"
 truncate -s 64M "$ROOTFS_OUT"
-mkfs.ext4 -F -q -L toyvmm-root -d "$ROOT" "$ROOTFS_OUT"
+mkfs.ext4 -F -q -L minivm-root -d "$ROOT" "$ROOTFS_OUT"
 (cd "$RAMFS" && find . -print0 | cpio --null -o --format=newc 2>/dev/null | gzip -9) > "$INITRD_OUT"
 
 echo "rootfs: $ROOTFS_OUT ($(stat -c%s "$ROOTFS_OUT") bytes)"

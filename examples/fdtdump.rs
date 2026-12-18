@@ -12,7 +12,7 @@ fn main() {
     assert!((1..=32).contains(&smp), "--smp 必须在 1..=32 之间");
     // 与 KVM 在本教学机上的 MPIDR 分配一致：bit31 加上从 0 开始的 Aff0。
     let mpidrs: Vec<u64> = (0..smp).map(|id| 0x8000_0000 | id).collect();
-    let fdt = toyvmm::fdt::build_fdt(
+    let fdt = minivm::fdt::build_fdt(
         0x4000_0000,
         512 << 20,
         0x5F00_0000,

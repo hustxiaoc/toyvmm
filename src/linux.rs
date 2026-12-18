@@ -189,7 +189,7 @@ fn run_vcpu(
             // KVM_RUN：普通指令和 RAM 访问在 guest 内执行，MMIO 才退到对应线程。
             Ok(VcpuExit::MmioWrite(addr, data)) => {
                 if !machine.bus.dispatch_write(addr, data) {
-                    eprintln!("\n[toyvmm] vCPU{id}: unknown MMIO write at 0x{addr:08x}");
+                    eprintln!("\n[minivm] vCPU{id}: unknown MMIO write at 0x{addr:08x}");
                 }
             }
             Ok(VcpuExit::MmioRead(addr, data)) => {
@@ -204,7 +204,7 @@ fn run_vcpu(
                     KVM_SYSTEM_EVENT_RESET => "rebooted (reset)",
                     _ => "stopped",
                 };
-                println!("\n[toyvmm] vCPU{id} system event (reason={reason}) —— Linux {action}");
+                println!("\n[minivm] vCPU{id} system event (reason={reason}) —— Linux {action}");
                 break Ok(VcpuStop::SystemEvent);
             }
             Err(e) if e.errno() == libc::EINTR => {}
@@ -306,7 +306,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         })?;
     }
     println!(
-        "[toyvmm] guest RAM: {} MiB at GPA 0x{LINUX_RAM_START:08x}",
+        "[minivm] guest RAM: {} MiB at GPA 0x{LINUX_RAM_START:08x}",
         LINUX_RAM_SIZE / 1024 / 1024
     );
 
@@ -322,7 +322,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         std::ptr::copy_nonoverlapping(kernel.as_ptr(), host_mem, kernel.len());
     }
     println!(
-        "[toyvmm] kernel: {kernel_path} ({} bytes), text_offset=0x{text_offset:x}, entry=0x{entry:08x}",
+        "[minivm] kernel: {kernel_path} ({} bytes), text_offset=0x{text_offset:x}, entry=0x{entry:08x}",
         kernel.len()
     );
 
@@ -341,7 +341,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         );
     }
     println!(
-        "[toyvmm] initrd: {initrd_path} ({} bytes) at 0x{initrd_start:08x}",
+        "[minivm] initrd: {initrd_path} ({} bytes) at 0x{initrd_start:08x}",
         initrd.len()
     );
 
@@ -364,7 +364,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         let mut mpidr_bytes = [0u8; 8];
         vcpu.get_one_reg(MPIDR_EL1, &mut mpidr_bytes)?; // KVM_GET_ONE_REG
         let mpidr = u64::from_le_bytes(mpidr_bytes);
-        println!("[toyvmm] vCPU{id}: MPIDR_EL1=0x{mpidr:016x}");
+        println!("[minivm] vCPU{id}: MPIDR_EL1=0x{mpidr:016x}");
         mpidrs.push(mpidr);
         vcpus.push(vcpu);
     }
@@ -387,7 +387,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             fdt.len(),
         );
     }
-    println!("[toyvmm] FDT: {} bytes at 0x{FDT_GPA:08x}", fdt.len());
+    println!("[minivm] FDT: {} bytes at 0x{FDT_GPA:08x}", fdt.len());
 
     // vGIC 必须在所有 vCPU 创建之后、第一次 KVM_RUN 之前初始化。
     let _gic = if irq_mode {
@@ -411,7 +411,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         arm64_core_reg_id(PT_REGS_PSTATE_WORD_OFFSET),
         &PSTATE_EL1H_MASKED.to_le_bytes(),
     )?; // KVM_SET_ONE_REG：PSTATE
-    println!("[toyvmm] booting Linux: SMP={smp_count}, x0(FDT)=0x{FDT_GPA:08x}, PC=0x{entry:08x}");
+    println!("[minivm] booting Linux: SMP={smp_count}, x0(FDT)=0x{FDT_GPA:08x}, PC=0x{entry:08x}");
 
     // ---- 串口 ----
     let mut bus = Bus::new();
@@ -433,7 +433,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             disk,
         )?));
         println!(
-            "[toyvmm] virtio-blk: {path} ({} MiB) at MMIO 0x{:08x}, SPI{}",
+            "[minivm] virtio-blk: {path} ({} MiB) at MMIO 0x{:08x}, SPI{}",
             block.lock().unwrap().capacity_bytes() / 1024 / 1024,
             virtio_blk::VIRTIO_BLK_MMIO_BASE,
             virtio_blk::VIRTIO_BLK_SPI
@@ -449,7 +449,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     };
 
     // ---- virtio-net + TAP（可选）----
-    // TAP 必须已由 host 配好地址并处于 UP；toyvmm 只拥有数据 fd，不偷偷修改宿主路由。
+    // TAP 必须已由 host 配好地址并处于 UP；minivm 只拥有数据 fd，不偷偷修改宿主路由。
     let (net_dev, net_runtime) = if let Some(name) = tap_name {
         let tap = virtio_net::open_tap(&name)?;
         let mac = [0x02, 0xfc, 0x00, 0x00, 0x00, 0x01]; // 本地管理、单播 MAC
@@ -475,7 +475,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             net.clone(),
         );
         println!(
-            "[toyvmm] virtio-net: TAP {name}, MAC 02:fc:00:00:00:01 at MMIO 0x{:08x}, SPI{} (ioeventfd + irqfd)",
+            "[minivm] virtio-net: TAP {name}, MAC 02:fc:00:00:00:01 at MMIO 0x{:08x}, SPI{} (ioeventfd + irqfd)",
             virtio_net::VIRTIO_NET_MMIO_BASE,
             virtio_net::VIRTIO_NET_SPI
         );
@@ -500,7 +500,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let stop = Arc::new(AtomicBool::new(false));
 
     // ---- 每个次要 vCPU 一个宿主线程；vCPU0 留在主线程接收输入 ----
-    println!("[toyvmm] === entering Linux with {smp_count} vCPU(s) ===");
+    println!("[minivm] === entering Linux with {smp_count} vCPU(s) ===");
     let mut workers: Vec<JoinHandle<Result<VcpuStop, String>>> = Vec::new();
     let mut boot_vcpu = vcpus.remove(0);
     for (index, mut vcpu) in vcpus.into_iter().enumerate() {
@@ -509,7 +509,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         let worker_controls = Arc::clone(&controls);
         let worker_stop = Arc::clone(&stop);
         let spawn = thread::Builder::new()
-            .name(format!("toyvmm-vcpu{id}"))
+            .name(format!("minivm-vcpu{id}"))
             .spawn(move || {
                 let machine_ref = &*machine;
                 let stop_ref = &*worker_stop;
@@ -565,7 +565,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if let Some(block) = &machine.block {
         let b = block.lock().unwrap();
         println!(
-            "[toyvmm] virtio-blk stats: requests={}, read={} KiB, written={} KiB",
+            "[minivm] virtio-blk stats: requests={}, read={} KiB, written={} KiB",
             b.requests,
             b.bytes_read / 1024,
             b.bytes_written / 1024
@@ -574,11 +574,11 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     if let Some(net) = &machine.net {
         let n = net.lock().unwrap();
         println!(
-            "[toyvmm] virtio-net stats: rx={} frames/{} bytes (dropped {}), tx={} frames/{} bytes",
+            "[minivm] virtio-net stats: rx={} frames/{} bytes (dropped {}), tx={} frames/{} bytes",
             n.rx_frames, n.rx_bytes, n.rx_dropped, n.tx_frames, n.tx_bytes
         );
     }
-    println!("[toyvmm] === VM stopped ===");
+    println!("[minivm] === VM stopped ===");
     if let Some(e) = first_error {
         return Err(e.into());
     }

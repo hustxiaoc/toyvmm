@@ -1,6 +1,6 @@
 # 用 KVM 启动 Linux 的完整过程：从第一性原理到源码与排障实战
 
-> 适用项目：`toyvmm`（aarch64 KVM 教学 VMM）
+> 适用项目：`minivm`（aarch64 KVM 教学 VMM）
 > 环境基线：Linux aarch64（Lima 嵌套虚拟化，`/dev/kvm` 可用）、Rust 1.99、`kvm-ioctls 0.25` / `kvm-bindings 0.14`、Linux 7.0.14 Guest 内核。
 > 阅读前置：了解基本的 C/Rust 与操作系统概念即可。本文不堆术语，从“CPU 上电只会取指执行”出发，一步步推导出启动 Linux 所需的每一块拼图。
 
@@ -26,14 +26,14 @@
 我们在终端执行：
 
 ```bash
-./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
+./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
 ```
 
-这条命令在宿主机上启动了一个普通用户态进程 `toyvmm`。它没有自己模拟 CPU 指令，而是充当**硬件组装者 + 设备物业**的角色。整条链路如下：
+这条命令在宿主机上启动了一个普通用户态进程 `minivm`。它没有自己模拟 CPU 指令，而是充当**硬件组装者 + 设备物业**的角色。整条链路如下：
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 宿主机用户态：toyvmm 进程 (src/linux.rs)                              │
+│ 宿主机用户态：minivm 进程 (src/linux.rs)                              │
 │  1. open /dev/kvm → 创建 VM → mmap 512MiB 内存 → 登记内存槽           │
 │  2. 拷贝 kernel.img / initrd / FDT 到这块内存的约定位置                │
 │  3. 创建 vCPU，设置入口 PC、栈 SP、x0=FDT 地址、PSTATE                │
@@ -112,7 +112,7 @@ Guest 里的 Linux 想关机或重启时，不能直接操作宿主机的电源�
 
 ## 3. 虚拟机物理地址空间与三级地址转换
 
-### 3.1 toyvmm Linux 模式的物理内存地图
+### 3.1 minivm Linux 模式的物理内存地图
 
 代码中定义的地址常量（见 `src/linux.rs:28-33`、`src/gic.rs:30-33`、`src/serial.rs:32-34`）：
 
@@ -290,7 +290,7 @@ loop {
 
 - `arch/arm64/kernel/head.S`：关闭缓存/TLB 残留，建立临时页表，开启 MMU，跳转到 `start_kernel`。
 - `setup_arch()`：解析 `x0` 传来的 FDT，完成：
-  - 打印 `Machine model: toyvmm,toy-virt`
+  - 打印 `Machine model: minivm,toy-virt`
   - 解析 `chosen/bootargs` 得到 `console=ttyAMA0 earlycon=pl011,0x09000000 panic=10`
   - 根据 `linux,initrd-start/end` 为 initramfs 预留内存
   - 注册 PL011 `earlycon`（早期控制台，不等正式驱动就能打印日志）
@@ -417,7 +417,7 @@ aarch64-linux-gnu-objdump -dl --start-address=<ADDR> --stop-address=<END> /tmp/l
 ### 7.1 构建 VMM 与 Guest
 
 ```bash
-cd /Users/bytedance/firecracker/learning/toyvmm
+cd /Users/bytedance/firecracker/learning/minivm
 
 # 构建 Rust VMM
 cargo build
@@ -435,21 +435,21 @@ gzip -dc assets/initrd.cpio.gz | cpio -itv 2>/dev/null | grep -c -- '-> /'
 ### 7.2 启动 Linux 并观察自动关机
 
 ```bash
-./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
+./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
 ```
 
 **预期输出（节选，实测约 15 秒退出，退出码 0）**：
 
 ```text
-[toyvmm] guest RAM: 512 MiB at GPA 0x40000000
-[toyvmm] kernel: assets/kernel.img (58669568 bytes), text_offset=0x..., entry=0x...
-[toyvmm] initrd: assets/initrd.cpio.gz (1034407 bytes) at 0x5f000000
-[toyvmm] FDT: ... bytes at 0x5ff00000
-[toyvmm] vGICv3 device created
-[toyvmm] vGIC: 64 interrupts, dist @0x08000000, redist @0x080a0000
-[toyvmm] vGIC initialized
-[toyvmm] booting Linux: x0(FDT)=0x5ff00000, PC=0x...
-[toyvmm] === entering Linux ===
+[minivm] guest RAM: 512 MiB at GPA 0x40000000
+[minivm] kernel: assets/kernel.img (58669568 bytes), text_offset=0x..., entry=0x...
+[minivm] initrd: assets/initrd.cpio.gz (1034407 bytes) at 0x5f000000
+[minivm] FDT: ... bytes at 0x5ff00000
+[minivm] vGICv3 device created
+[minivm] vGIC: 64 interrupts, dist @0x08000000, redist @0x080a0000
+[minivm] vGIC initialized
+[minivm] booting Linux: x0(FDT)=0x5ff00000, PC=0x...
+[minivm] === entering Linux ===
 [    0.000000] Booting Linux on physical CPU 0x0000000000 [0x610f0000]
 [    0.000000] psci: PSCIv1.3 detected in firmware.
 [    0.000000] GICv3: 32 SPIs implemented
@@ -459,7 +459,7 @@ gzip -dc assets/initrd.cpio.gz | cpio -itv 2>/dev/null | grep -c -- '-> /'
 [    4.092524] Run /init as init process
 
 ========================================
-  Hello from toyvmm! Linux has booted.
+  Hello from minivm! Linux has booted.
   Linux 7.0.14 on aarch64
   Try: cat /proc/cpuinfo | head -5
   Try: echo wow, a real kernel
@@ -468,8 +468,8 @@ gzip -dc assets/initrd.cpio.gz | cpio -itv 2>/dev/null | grep -c -- '-> /'
   [init] 演示完成，10 秒后通过 PSCI SYSTEM_OFF 自动关机。
 [   14.335536] reboot: Power down
 
-[toyvmm] guest system event (reason=1) —— Linux powered off
-[toyvmm] === VM stopped ===
+[minivm] guest system event (reason=1) —— Linux powered off
+[minivm] === VM stopped ===
 ```
 
 ### 7.3 回归验证
@@ -479,7 +479,7 @@ gzip -dc assets/initrd.cpio.gz | cpio -itv 2>/dev/null | grep -c -- '-> /'
 cargo test
 
 # 2. 阶段 2 裸机 guest 回归（应打印 Hello 并以 MMIO ops 47 退出）
-./target/debug/toyvmm guest/guest.bin
+./target/debug/minivm guest/guest.bin
 
 # 3. 设备树格式校验（应能正常反编译出 uart@9000000 节点）
 cargo run --example fdtdump > /tmp/t.dtb && dtc -I dtb -O dts /tmp/t.dtb
@@ -528,7 +528,7 @@ cargo run --example fdtdump > /tmp/t.dtb && dtc -I dtb -O dts /tmp/t.dtb
 
 生产级 microVM（firecracker，源码位于本项目的 `../..`，仅阅读参照）解决了同样的引导问题，但工程上更完备：
 
-| 功能模块 | toyvmm 教学实现 | firecracker 生产实现 | 关键差异 |
+| 功能模块 | minivm 教学实现 | firecracker 生产实现 | 关键差异 |
 |---|---|---|---|
 | 启动编排 | `src/linux.rs:53-217` 单文件顺序执行 | `src/vmm/src/builder.rs` | 生产版区分 x86_64 / aarch64 引导管线，支持快照恢复 |
 | vCPU 初始化 | `src/linux.rs:141-164` | `src/vmm/src/arch/aarch64/vcpu.rs` (`default_kvi`, `init_vcpu`) | 同样设置 `KVM_ARM_VCPU_PSCI_0_2`（`vcpu.rs:227`）；生产版还处理 SVE、PMU、guest debug 等 |
@@ -558,5 +558,5 @@ cargo run --example fdtdump > /tmp/t.dtb && dtc -I dtb -O dts /tmp/t.dtb
 **Q5：为什么 `echo o > /proc/sysrq-trigger` 之后不能让 `/init` 脚本直接结束？**
 > **答**：Linux 的 sysrq 关机回调（`kernel/power/poweroff.c`）只是调用 `schedule_work_on()` 将 `kernel_power_off()` 放入系统工作队列，然后立即返回。如果 `/init`（PID 1）紧接着执行完最后一条命令并调用 `exit_group()`，内核会在 `do_exit()` 中检测到 PID 1 退出，立即触发 `Kernel panic - not syncing: Attempted to kill init!`，导致工作队列里的关机函数还没运行系统就 panic 了。使用 `poweroff -f` 直接同步执行关机系统调用可以避免这个竞态。
 
-**Q6：如果 Guest 里的程序正常执行 `WFI` 等待中断，此时在宿主机执行 `top` 看 `toyvmm`，CPU 占用应该是多少？为什么？**
+**Q6：如果 Guest 里的程序正常执行 `WFI` 等待中断，此时在宿主机执行 `top` 看 `minivm`，CPU 占用应该是多少？为什么？**
 > **答**：应该接近 **0%**。Guest 执行 `WFI` 时，KVM 不会让它在物理 CPU 上空转，而是在内核中将该 vCPU 线程标记为睡眠（`kvm_vcpu_sleep`），主动让出物理 CPU 去运行其他宿主机任务。直到有中断注入（如定时器到期或串口输入）或宿主机信号到来时，vCPU 才会被唤醒继续运行。

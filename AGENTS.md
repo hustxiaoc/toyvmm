@@ -1,6 +1,6 @@
 # AGENTS.md — KVM 学习项目工作约束
 
-本目录（`toyvmm/`）是一个**独立的 Rust 项目**：从第一性原理学习 KVM，最终用 Rust 实现一个简单的 microVM（代号 toyvmm）。firecracker 仓库根 `/Users/bytedance/firecracker`（位于本项目的 `../..`）是生产级参照实现，仅供阅读对照，**不要修改其中的任何文件**。本项目可以随意整体移动，不依赖 firecracker 树内的任何东西。
+本目录（`minivm/`）是一个**独立的 Rust 项目**：从第一性原理学习 KVM，最终用 Rust 实现一个简单的 microVM（代号 minivm）。firecracker 仓库根 `/Users/bytedance/firecracker`（位于本项目的 `../..`）是生产级参照实现，仅供阅读对照，**不要修改其中的任何文件**。本项目可以随意整体移动，不依赖 firecracker 树内的任何东西。
 
 环境基线：Linux aarch64（lima-firecracker），`/dev/kvm` 可用，Rust 1.99.1，crates.io 可达。所有代码、目标平台均为 aarch64 KVM。
 
@@ -22,7 +22,7 @@
 3. **代码必须实际构建并运行验证**后才能宣布完成；运行命令与预期输出写进文档。
 4. **阶段结束时要更新 `PLAN.md`** 中该阶段的完成状态与产出物路径。
 5. 回复用户使用中文。
-6. **git 历史按阶段单独提交**：toyvmm 由本目录内的独立 git 仓库管理（与外层 firecracker 仓库无关）。每个阶段完成时，把该阶段全部产出（代码 + 文档 + PLAN.md 进度更新）作为一个 commit，message 格式：`阶段<N>：<主题简述>`。
+6. **git 历史按阶段单独提交**：minivm 由本目录内的独立 git 仓库管理（与外层 firecracker 仓库无关）。每个阶段完成时，把该阶段全部产出（代码 + 文档 + PLAN.md 进度更新）作为一个 commit，message 格式：`阶段<N>：<主题简述>`。
 
 ## 项目结构约定
 

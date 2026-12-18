@@ -53,7 +53,7 @@
 目标：~150 行 Rust + 20 行 aarch64 汇编，guest 通过 MMIO 写字符到"串口"。
 
 步骤：
-1. `toyvmm` cargo 项目；依赖 kvm-ioctls、kvm-bindings、libc
+1. `minivm` cargo 项目；依赖 kvm-ioctls、kvm-bindings、libc
 2. open /dev/kvm → KVM_GET_API_VERSION(=12)
 3. KVM_CREATE_VM；KVM_SET_USER_MEMORY_REGION（guest 物理内存 = host mmap 块）
 4. KVM_CREATE_VCPU；aarch64: KVM_ARM_PREFERRED_TARGET → KVM_ARM_VCPU_INIT
@@ -82,7 +82,7 @@
 产出：`src/fdt.rs`（手写 DTB 生成器）、`src/linux.rs`（引导模式）、`src/term.rs`（共享件）、
 `src/lib.rs`（库目标）、`tools/mkinitrd.sh`、`assets/kernel.img`（源码自编译，56 MiB）、
 `assets/initrd.cpio.gz`、`docs/phase4-boot-linux.md`。
-验证（2026-12-10）：`./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq`
+验证（2026-12-10）：`./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq`
 完整引导 Linux 7.0.14（GICv3、arch_timer、PL011 `ttyAMA0` 控制台、RAID6 测速全通过），
 执行 initramfs `/init` 打印欢迎横幅，10 秒后通过 PSCI `SYSTEM_OFF` 触发 `KVM_EXIT_SYSTEM_EVENT` 干净退出（退出码 0）。
 调试档案续（文档 §4.1 ⑩-⑭）：MMIO 按宽度填充、`--irq` 缺失导致 RAID6 死等 `jiffies`、
@@ -98,7 +98,7 @@ busybox 绝对路径死链接、`KVM_ARM_VCPU_PSCI_0_2` 特性位、PL011 的 `a
 
 ## 阶段 5：virtio-mmio + 总结 ✅ 已完成（2026-12-10）
 
-目标：给 toyvmm 加 virtio-blk（MMIO 传输），guest 挂载 ext4 rootfs；写一页纸架构总结，对比 toyvmm 与 firecracker 的差距清单（seccomp/jailer/snapshot/热插拔等）。
+目标：给 minivm 加 virtio-blk（MMIO 传输），guest 挂载 ext4 rootfs；写一页纸架构总结，对比 minivm 与 firecracker 的差距清单（seccomp/jailer/snapshot/热插拔等）。
 
 产出：`src/virtio_blk.rs`（modern virtio-mmio transport、split virtqueue、同步文件后端、
 level-high SPI 完成中断）、`tools/mkrootfs.sh`（ext4 + switch_root initramfs）、

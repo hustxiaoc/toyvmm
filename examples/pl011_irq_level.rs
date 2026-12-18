@@ -4,8 +4,8 @@
 //! 破坏性实验：暂时删除 src/serial.rs 的 UARTDR 读取分支中的 update_irq_level()，
 //! 再运行本入口，最后一次拉低电平事件将消失；观察后恢复该行。
 
-use toyvmm::bus::MmioDevice;
-use toyvmm::serial::{Pl011, PL011_SPI};
+use minivm::bus::MmioDevice;
+use minivm::serial::{Pl011, PL011_SPI};
 
 const UARTDR: u64 = 0x00;
 const UARTIMSC: u64 = 0x38;

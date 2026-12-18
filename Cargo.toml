@@ -1,5 +1,5 @@
 [package]
-name = "toyvmm"
+name = "minivm"
 version = "0.1.0"
 edition = "2021"
 
@@ -9,11 +9,11 @@ edition = "2021"
 [workspace]
 
 [lib]
-name = "toyvmm"
+name = "minivm"
 path = "src/lib.rs"
 
 [[bin]]
-name = "toyvmm"
+name = "minivm"
 path = "src/main.rs"
 
 [dependencies]

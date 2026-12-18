@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("  readlink -f /sys/class/tty/ttyAMA0/device");
 
     let args = vec![
-        "toyvmm".to_string(),
+        "minivm".to_string(),
         "--kernel".to_string(),
         "assets/kernel.img".to_string(),
         "--initrd".to_string(),
@@ -22,5 +22,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         "assets/rootfs.ext4".to_string(),
         "--irq".to_string(),
     ];
-    toyvmm::linux::run(&args)
+    minivm::linux::run(&args)
 }

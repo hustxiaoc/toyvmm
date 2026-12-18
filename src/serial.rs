@@ -190,7 +190,7 @@ pub fn inject_pending_irqs(
         // KVM_IRQ_LINE
         vm.set_irq_line(irq, level)?;
         if s.trace_irqs {
-            println!("[toyvmm] IRQ SPI{spi} -> {level}");
+            println!("[minivm] IRQ SPI{spi} -> {level}");
         }
     }
     Ok(())

@@ -8,7 +8,7 @@
 > - `assets/kernel.img`（自行编译的 arm64 教学内核）、`assets/initrd.cpio.gz`（busybox initramfs）
 > - `tools/mkinitrd.sh`（initrd 打包脚本）
 >
-> 运行：`./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz`
+> 运行：`./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz`
 
 ---
 
@@ -78,14 +78,14 @@ initramfs 是内核启动后挂载的第一个文件系统（cpio 格式打包�
 ```bash
 # 内核（一次性；配置：defconfig + PL011 console + earlycon + initrd，无模块）
 cd /tmp/linux-source-7.0.0 && make -j6 Image   # 源码来自 /usr/src/linux-source-7.0.0.tar.bz2
-cp arch/arm64/boot/Image toyvmm/assets/kernel.img
+cp arch/arm64/boot/Image minivm/assets/kernel.img
 
 # initrd（busybox 自动安装全部 applet 符号链接）
-toyvmm/tools/mkinitrd.sh toyvmm/assets/initrd.cpio.gz
+minivm/tools/mkinitrd.sh minivm/assets/initrd.cpio.gz
 
 # 启动（Linux 模式必须带 --irq 创建 vGICv3，否则 GIC/定时器初始化失败）
-cd toyvmm
-./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
+cd minivm
+./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
 ```
 
 预期：内核解压缩日志 → earlycon 启动日志 → GICv3 + arch_timer 就绪 → RAID6 测速
@@ -111,7 +111,7 @@ cd toyvmm
 [    4.092524] Run /init as init process
 
 ========================================
-  Hello from toyvmm! Linux has booted.
+  Hello from minivm! Linux has booted.
   Linux 7.0.14 on aarch64
   Try: cat /proc/cpuinfo | head -5
   Try: echo wow, a real kernel
@@ -120,11 +120,11 @@ cd toyvmm
   [init] 演示完成，10 秒后通过 PSCI SYSTEM_OFF 自动关机。
 [   14.335536] reboot: Power down
 
-[toyvmm] guest system event (reason=1) —— Linux powered off
-[toyvmm] === VM stopped ===
+[minivm] guest system event (reason=1) —— Linux powered off
+[minivm] === VM stopped ===
 ```
 
-回归验证：`cargo test` 通过；阶段 2 裸机 guest（`./target/debug/toyvmm guest/guest.bin`）
+回归验证：`cargo test` 通过；阶段 2 裸机 guest（`./target/debug/minivm guest/guest.bin`）
 输出与阶段 2 基线一致（`MMIO ops 47, TX chars 46`）；`fdtdump | dtc -I dtb -O dts` 正常反编译。
 
 ### 4.1 本阶段踩的新坑（调试档案续）

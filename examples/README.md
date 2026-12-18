@@ -4,7 +4,7 @@
 
 ## 1. 运行前准备
 
-所有命令都在 **toyvmm 项目根目录**执行，不要在 `examples/` 目录内执行。
+所有命令都在 **minivm 项目根目录**执行，不要在 `examples/` 目录内执行。
 
 基础环境：
 
@@ -44,7 +44,7 @@ assets/rootfs.ext4
 | `gicstate` | 是 | 读回 vGIC 寄存器并尝试 SPI、irqfd、SGI 注入 |
 | `irqtest` | 否 | 快速检查 vGIC 初始化及注入 API 的返回值 |
 | `irqsolo` | 是 | 在 vCPU 运行期间注入 SPI33 和 PPI27 |
-| `fdtdump` | 否 | 将 toyvmm 生成的 DTB 写到标准输出 |
+| `fdtdump` | 否 | 将 minivm 生成的 DTB 写到标准输出 |
 
 `common/mod.rs` 是 `mmio_poll`、`pl011_trace`、`kvm_ioctl` 共用的最小 KVM 运行器，不是独立实验入口。
 
@@ -102,7 +102,7 @@ cat /tmp/pl011.trace
 完整跟踪保存在：
 
 ```text
-/tmp/toyvmm-ioctl-full.txt
+/tmp/minivm-ioctl-full.txt
 ```
 
 可将汇总次数与 `common/mod.rs` 中的 KVM 调用点逐项对照。`KVM_RUN` 次数会随轮询退出次数变化，初始化类 ioctl 的次数相对固定。
@@ -209,20 +209,20 @@ poweroff -f
 `fdtdump` 向 stdout 写入二进制 DTB，不要在终端直接打印。先重定向到文件：
 
 ```bash
-cargo run --example fdtdump > /tmp/toyvmm.dtb
+cargo run --example fdtdump > /tmp/minivm.dtb
 ```
 
 检查文件类型并用 `dtc` 反编译：
 
 ```bash
-file /tmp/toyvmm.dtb
-dtc -I dtb -O dts /tmp/toyvmm.dtb
+file /tmp/minivm.dtb
+dtc -I dtb -O dts /tmp/minivm.dtb
 ```
 
 重点查看内存节点、PL011 的 `reg`、GICv3 节点以及串口中断三元组 `<0 1 4>`。也可将反编译结果保存下来：
 
 ```bash
-dtc -I dtb -O dts /tmp/toyvmm.dtb -o /tmp/toyvmm.dts
+dtc -I dtb -O dts /tmp/minivm.dtb -o /tmp/minivm.dts
 ```
 
 ## 7. 推荐实验顺序

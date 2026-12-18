@@ -154,7 +154,7 @@ impl FdtWriter {
     }
 }
 
-/// 生成 toyvmm 这台虚拟机的完整设备树。
+/// 生成 minivm 这台虚拟机的完整设备树。
 ///
 /// 节点设计对照 firecracker src/vmm/src/arch/aarch64/fdt.rs，教学版最小集：
 ///   /            根：地址语义（2 个 cell 表示 64 位地址）
@@ -187,7 +187,7 @@ pub fn build_fdt(
     f.begin_node("");
     f.property_u32("#address-cells", 2); // 64 位地址需要 2 个 cell
     f.property_u32("#size-cells", 2);
-    f.property_string("compatible", "toyvmm,toy-virt");
+    f.property_string("compatible", "minivm,toy-virt");
     f.property_u32("interrupt-parent", GIC_PHANDLE);
 
     // ---- chosen：内核的"启动配置单" ----

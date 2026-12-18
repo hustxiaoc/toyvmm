@@ -211,20 +211,20 @@ TX 单测使用 Unix datagram pair 代替真实 TAP，因此无需 root，也能
 ```bash
 ./tools/setup-tap.sh setup
 
-./target/debug/toyvmm \
+./target/debug/minivm \
   --kernel assets/kernel.img \
   --initrd assets/initrd-rootfs.cpio.gz \
   --disk assets/rootfs.ext4 \
-  --tap toyvmm-tap0 --irq --smp 4
+  --tap minivm-tap0 --irq --smp 4
 ```
 
 预期 VMM/guest 输出包含：
 
 ```text
-[toyvmm] virtio-net: TAP toyvmm-tap0, MAC 02:fc:00:00:00:01 ... SPI35 (ioeventfd + irqfd)
-[toyvmm][virtio-net] queue0 ready: size=256, ...
-[toyvmm][virtio-net] queue1 ready: size=256, ...
-[toyvmm][virtio-net] driver ready, negotiated features=0x100000020
+[minivm] virtio-net: TAP minivm-tap0, MAC 02:fc:00:00:00:01 ... SPI35 (ioeventfd + irqfd)
+[minivm][virtio-net] queue0 ready: size=256, ...
+[minivm][virtio-net] queue1 ready: size=256, ...
+[minivm][virtio-net] driver ready, negotiated features=0x100000020
 smp: Brought up 1 node, 4 CPUs
 ```
 
@@ -268,9 +268,9 @@ curl --max-time 5 http://172.20.0.2:8080/
 实测 ping 3/3，HTTP 返回 `phase7-http-ok`。`poweroff -f` 后实测汇总：
 
 ```text
-[toyvmm] virtio-blk stats: requests=504, read=2305 KiB, written=264 KiB
-[toyvmm] virtio-net stats: rx=14 frames/1155 bytes (dropped 14), tx=22 frames/1949 bytes
-[toyvmm] === VM stopped ===
+[minivm] virtio-blk stats: requests=504, read=2305 KiB, written=264 KiB
+[minivm] virtio-net stats: rx=14 frames/1155 bytes (dropped 14), tx=22 frames/1949 bytes
+[minivm] === VM stopped ===
 ```
 
 实验结束可清理 host 状态：
@@ -284,7 +284,7 @@ curl --max-time 5 http://172.20.0.2:8080/
 ### 实验一：把 12 字节 header 故意改回 10
 
 把 `NET_HDR_LEN` 改成 10，重新启动并 ping。观察：virtio queues ready、IRQ 计数和 TX/RX
-统计都可能增长，但 ARP 邻居状态最终是 `FAILED`。用 `tcpdump -eni toyvmm-tap0` 可看到畸形
+统计都可能增长，但 ARP 邻居状态最终是 `FAILED`。用 `tcpdump -eni minivm-tap0` 可看到畸形
 二层帧。结论：控制面成功不能证明数据面字节布局正确。
 
 ### 实验二：给 irqfd 传实际 INTID 35
@@ -312,14 +312,14 @@ virtio_net virtio1 eth0: NETDEV WATCHDOG: transmit queue 0 timed out
 
 ## 7. 与 Firecracker 的具体对照
 
-| toyvmm | Firecracker | 差异 |
+| minivm | Firecracker | 差异 |
 |---|---|---|
 | `src/virtio.rs` | `src/vmm/src/devices/virtio/queue.rs` | Firecracker 处理间接描述符、EVENT_IDX、恶意 guest 校验与 metrics |
 | `src/virtio_net.rs:106-206` | `src/vmm/src/devices/virtio/net/device.rs` | Firecracker 有成熟 iovec、offload、rate limiter、MMDS 路径 |
 | `src/virtio_net.rs:412-463` | `src/vmm/src/devices/virtio/net/event_handler.rs` | 都用事件循环；Firecracker 有 activate/preboot/runtime 状态和 patch 生命周期 |
 | `src/linux.rs:462-471` | `src/vmm/src/device_manager/mmio.rs` | 都注册 ioeventfd/irqfd；生产版统一资源分配与错误回滚 |
 | `src/fdt.rs:308-330` | `src/vmm/src/arch/aarch64/fdt.rs::create_virtio_node` | 都将普通 irqfd 声明为 edge-rising |
-| `tools/setup-tap.sh` | jailer/network namespace 外部编排 | toyvmm 只有 host↔guest TAP，无 namespace、NAT 和隔离策略 |
+| `tools/setup-tap.sh` | jailer/network namespace 外部编排 | minivm 只有 host↔guest TAP，无 namespace、NAT 和隔离策略 |
 
 本阶段仍不是生产网络边界：没有校验所有 feature/status 状态转换，没有 TX backlog、
 checksum/GSO、multiqueue、限流、网络 namespace、seccomp，也没有针对恶意 descriptor 的

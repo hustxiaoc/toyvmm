@@ -1,8 +1,8 @@
-//! toyvmm —— 教学用极简 VMM
+//! minivm —— 教学用极简 VMM
 //!
 //! 两种模式：
-//!   toyvmm <guest.bin> [--irq]                 裸 guest 模式（阶段 2/3）
-//!   toyvmm --kernel Image --initrd x.cpio.gz [--disk rootfs.ext4] [--tap tap0] [--irq] [--smp N]
+//!   minivm <guest.bin> [--irq]                 裸 guest 模式（阶段 2/3）
+//!   minivm --kernel Image --initrd x.cpio.gz [--disk rootfs.ext4] [--tap tap0] [--irq] [--smp N]
 //!       Linux 引导模式（阶段 4～7，见 linux.rs）
 //!
 //! 裸 guest 模式的整机创建与运行循环在本文件；共享件在 term.rs（终端/信号）。
@@ -17,9 +17,9 @@ use kvm_bindings::{
 };
 use kvm_ioctls::{Kvm, VcpuExit};
 
-use toyvmm::bus::Bus;
-use toyvmm::serial::Pl011;
-use toyvmm::term::{InputPump, RawModeGuard};
+use minivm::bus::Bus;
+use minivm::serial::Pl011;
+use minivm::term::{InputPump, RawModeGuard};
 
 // ============================================================================
 // guest 物理内存布局（裸 guest 模式）
@@ -47,14 +47,14 @@ const PSTATE_EL1H_MASKED: u64 = 0x3c5;
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--kernel") {
-        return toyvmm::linux::run(&args);
+        return minivm::linux::run(&args);
     }
     run_bare_guest(&args)
 }
 
 fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
     // ------------------------------------------------------------------
-    // 参数：toyvmm <guest.bin> [--irq]
+    // 参数：minivm <guest.bin> [--irq]
     // ------------------------------------------------------------------
     let mut positional = args.iter().skip(1).filter(|a| !a.starts_with("--"));
     let image_path = positional
@@ -64,7 +64,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
     let irq_mode = args.iter().any(|a| a == "--irq");
 
     let _raw = RawModeGuard::new();
-    toyvmm::term::install_sigusr1()?;
+    minivm::term::install_sigusr1()?;
     let input = InputPump::start();
 
     // ------------------------------------------------------------------
@@ -97,14 +97,14 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
             userspace_addr: host_mem as u64,
         })?; // KVM_SET_USER_MEMORY_REGION
     }
-    println!("[toyvmm] guest RAM: {} MiB at GPA 0x{GUEST_RAM_START:08x}", mem_size / 1024 / 1024);
+    println!("[minivm] guest RAM: {} MiB at GPA 0x{GUEST_RAM_START:08x}", mem_size / 1024 / 1024);
 
     let image = fs::read(&image_path)?;
     assert!(image.len() as u64 <= GUEST_IMAGE_OFFSET, "guest image too large");
     unsafe {
         std::ptr::copy_nonoverlapping(image.as_ptr(), host_mem.add(GUEST_IMAGE_OFFSET as usize), image.len());
     }
-    println!("[toyvmm] loaded {image_path} ({} bytes) at GPA 0x{GUEST_IMAGE_GPA:08x}", image.len());
+    println!("[minivm] loaded {image_path} ({} bytes) at GPA 0x{GUEST_IMAGE_GPA:08x}", image.len());
 
     let mut vcpu = vm.create_vcpu(0)?; // KVM_CREATE_VCPU
     let mut kvi = kvm_vcpu_init::default();
@@ -113,7 +113,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
 
     // 中断模式：vGICv3 初始化（必须在所有 vCPU 创建之后、第一次 KVM_RUN 之前）
     if irq_mode {
-        toyvmm::gic::create_gicv3(&vm)?;
+        minivm::gic::create_gicv3(&vm)?;
     }
 
     // ------------------------------------------------------------------
@@ -125,7 +125,7 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
         arm64_core_reg_id(PT_REGS_PSTATE_WORD_OFFSET),
         &PSTATE_EL1H_MASKED.to_le_bytes(),
     )?;
-    println!("[toyvmm] entry: PC = 0x{GUEST_IMAGE_GPA:08x}, SP = 0x{GUEST_STACK_TOP:08x} ({mode})",
+    println!("[minivm] entry: PC = 0x{GUEST_IMAGE_GPA:08x}, SP = 0x{GUEST_STACK_TOP:08x} ({mode})",
              mode = if irq_mode { "irq" } else { "poll" });
 
     // ------------------------------------------------------------------
@@ -133,16 +133,16 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
     // ------------------------------------------------------------------
     let mut bus = Bus::new();
     let serial = Arc::new(Mutex::new(Pl011::new(if irq_mode {
-        Some(toyvmm::serial::PL011_SPI)
+        Some(minivm::serial::PL011_SPI)
     } else {
         None
     })));
-    bus.register(toyvmm::serial::PL011_MMIO_BASE, 0x1000, serial.clone());
+    bus.register(minivm::serial::PL011_MMIO_BASE, 0x1000, serial.clone());
 
     // ------------------------------------------------------------------
     // vCPU 运行循环
     // ------------------------------------------------------------------
-    println!("[toyvmm] === entering guest ===");
+    println!("[minivm] === entering guest ===");
     let mut mmio_ops = 0u64;
     loop {
         // 【正确性兜底】标准信号不排队会丢（阶段 3 文档 §2.5），每轮直接查队列；
@@ -151,26 +151,26 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
         if !bytes.is_empty() {
             serial.lock().unwrap().push_input(&bytes);
         }
-        toyvmm::serial::inject_pending_irqs(&vm, &serial)?;
+        minivm::serial::inject_pending_irqs(&vm, &serial)?;
 
         match vcpu.run() {
             Ok(VcpuExit::MmioWrite(addr, data)) => {
-                //println!("\n[toyvmm] MMIO write at 0x{addr:08x}");
+                //println!("\n[minivm] MMIO write at 0x{addr:08x}");
                 mmio_ops += 1;
                 if !bus.dispatch_write(addr, data) {
-                    println!("\n[toyvmm] unknown MMIO write at 0x{addr:08x}");
+                    println!("\n[minivm] unknown MMIO write at 0x{addr:08x}");
                 }
             }
             Ok(VcpuExit::MmioRead(addr, data)) => {
                 mmio_ops += 1;
-                //println!("\n[toyvmm] MMIO read at 0x{addr:08x}");
+                //println!("\n[minivm] MMIO read at 0x{addr:08x}");
                 if !bus.dispatch_read(addr, data) {
-                    println!("\n[toyvmm] unknown MMIO read at 0x{addr:08x}, returning zeros");
+                    println!("\n[minivm] unknown MMIO read at 0x{addr:08x}, returning zeros");
                     data.fill(0);
                 }
             }
             Ok(VcpuExit::SystemEvent(reason, _)) => {
-                println!("\n[toyvmm] guest system event (reason={reason}), shutting down");
+                println!("\n[minivm] guest system event (reason={reason}), shutting down");
                 break;
             }
             // KVM_RUN 被 SIGUSR1 打断：低延迟快路径，重新进 KVM_RUN 即可
@@ -180,17 +180,17 @@ fn run_bare_guest(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
 
         // MMIO 访问可能改变设备电平（guest 读走数据 / 改写 IMSC）
-        toyvmm::serial::inject_pending_irqs(&vm, &serial)?;
+        minivm::serial::inject_pending_irqs(&vm, &serial)?;
 
         if serial.lock().unwrap().shutdown_requested {
-            println!("\n[toyvmm] guest requested shutdown");
+            println!("\n[minivm] guest requested shutdown");
             break;
         }
     }
 
     let s = serial.lock().unwrap();
     println!(
-        "[toyvmm] === guest exited: MMIO ops {mmio_ops}, TX chars {}, IRQ injections {} ===",
+        "[minivm] === guest exited: MMIO ops {mmio_ops}, TX chars {}, IRQ injections {} ===",
         s.tx_count, s.irq_injections
     );
     Ok(())

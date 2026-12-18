@@ -1,6 +1,6 @@
 # 从键盘到 Guest：PL011 电平中断全链路详解
 
-本文专门解释 toyvmm 中“用户按下一个键，Linux guest 如何通过中断收到它”的完整过程。重点不是背寄存器，而是分清三个问题：
+本文专门解释 minivm 中“用户按下一个键，Linux guest 如何通过中断收到它”的完整过程。重点不是背寄存器，而是分清三个问题：
 
 1. **字节在哪里？** 从宿主机 stdin 进入 VMM 的 PL011 RX 队列。
 2. **如何通知？** 宿主机信号负责唤醒 VMM，vGIC 中断负责通知 guest。
@@ -56,7 +56,7 @@ Linux PL011 驱动 → TTY → shell 的 stdin
 
 ### 2.1 PL011 地址和寄存器
 
-toyvmm 把 PL011 放在 guest 物理地址 `0x0900_0000`，中断为 GIC INTID 33：
+minivm 把 PL011 放在 guest 物理地址 `0x0900_0000`，中断为 GIC INTID 33：
 
 ```rust
 pub const PL011_MMIO_BASE: u64 = 0x0900_0000;
@@ -70,14 +70,14 @@ pub const PL011_SPI: u32 = 33;
 | `0x00` | `UARTDR` | 读：弹出 RX 队首字节；写：向宿主机终端输出字符 |
 | `0x18` | `UARTFR` | bit4 `RXFE`：1 表示 RX 队列为空 |
 | `0x38` | `UARTIMSC` | bit4 `RXIM`：1 表示允许 RX 中断 |
-| `0x3c` | `UARTRIS` | bit4 表示原始 RX 事件；toyvmm 派生为“RX 队列非空” |
+| `0x3c` | `UARTRIS` | bit4 表示原始 RX 事件；minivm 派生为“RX 队列非空” |
 | `0x40` | `UARTMIS` | `RIS & IMSC`，驱动据此判断是否为未屏蔽 RX 中断 |
 
 这些偏移来自 ARM PrimeCell PL011 文档 DDI0183，定义和说明见 `src/serial.rs:37-66`。
 
 ### 2.2 电平中断的核心公式
 
-toyvmm 使用高电平触发：
+minivm 使用高电平触发：
 
 ```text
 RXRIS = RX 队列非空
@@ -384,11 +384,11 @@ cargo run --example pl011_irq_level
 ### 7.3 实验三：检查 FDT 中断三元组
 
 ```bash
-cargo run --example fdtdump > /tmp/toyvmm.dtb
-dtc -I dtb -O dts /tmp/toyvmm.dtb -o /tmp/toyvmm.dts
+cargo run --example fdtdump > /tmp/minivm.dtb
+dtc -I dtb -O dts /tmp/minivm.dtb -o /tmp/minivm.dts
 ```
 
-在 `/tmp/toyvmm.dts` 的 `uart@9000000` 节点中应看到：
+在 `/tmp/minivm.dts` 的 `uart@9000000` 节点中应看到：
 
 ```text
 reg = <0x00 0x9000000 0x00 0x1000>;
@@ -509,16 +509,16 @@ cargo run --example pl011_irq_level
 
 以下路径相对于本项目根目录，firecracker 仓库位于 `../..`，仅作阅读参考。
 
-| toyvmm | firecracker | 对照点 |
+| minivm | firecracker | 对照点 |
 |---|---|---|
 | `src/term.rs`：stdin 专用线程 + 共享队列 | `../../src/vmm/src/devices/legacy/serial.rs`：event manager 处理 stdin fd | 都把宿主机输入与 vCPU/MMIO 执行解耦 |
 | `Pl011::push_input`：`src/serial.rs:140-144` | `raw_input` / `enqueue_raw_bytes`：`../../src/vmm/src/devices/legacy/serial.rs:76-89` | 都是把字节送入串口 RX 缓冲；生产实现检查 FIFO 容量 |
 | 设备记录 `pending_level`，主循环显式 `KVM_IRQ_LINE` | `EventFdTrigger::trigger` 写 eventfd：`../../src/vmm/src/devices/legacy/mod.rs:31-42` | 都是“设备产生通知，KVM 完成虚拟中断注入” |
-| 每次电平变化调用 `vm.set_irq_line` | 串口注册时 `vm.register_irq`：`../../src/vmm/src/device_manager/mmio.rs:416-442` | firecracker 预先绑定 eventfd 与 GSI，设备触发时无需经过 toyvmm 这种主循环轮询 |
+| 每次电平变化调用 `vm.set_irq_line` | 串口注册时 `vm.register_irq`：`../../src/vmm/src/device_manager/mmio.rs:416-442` | firecracker 预先绑定 eventfd 与 GSI，设备触发时无需经过 minivm 这种主循环轮询 |
 | `src/gic.rs` | `../../src/vmm/src/arch/aarch64/gic/gicv3/mod.rs` | 都使用内核 vGICv3，管理 Distributor/Redistributor 和初始化顺序 |
 | 简化 `VecDeque<u8>`，无容量上限 | `vm_superio::Serial` + 有界 FIFO + buffer-ready eventfd | 生产实现还处理背压、流控、指标和事件重新注册 |
 
-firecracker 的 `register_irq` 在 `../../src/vmm/src/vstate/vm.rs:713-726` 调用 `register_irqfd` 并设置 IRQ routing。串口设备之后写 eventfd，KVM 根据已注册路由注入中断。toyvmm 显式写出 `level=true/false`，更适合观察电平语义；firecracker 的 irqfd 更适合事件驱动的多线程设备模型。
+firecracker 的 `register_irq` 在 `../../src/vmm/src/vstate/vm.rs:713-726` 调用 `register_irqfd` 并设置 IRQ routing。串口设备之后写 eventfd，KVM 根据已注册路由注入中断。minivm 显式写出 `level=true/false`，更适合观察电平语义；firecracker 的 irqfd 更适合事件驱动的多线程设备模型。
 
 ## 11. 自测题与参考答案
 
@@ -548,7 +548,7 @@ firecracker 的 `register_irq` 在 `../../src/vmm/src/vstate/vm.rs:713-726` 调�
 
 ## 12. 一句话总结
 
-toyvmm 的键盘输入中断可以压缩为：
+minivm 的键盘输入中断可以压缩为：
 
 ```text
 stdin 字节入队

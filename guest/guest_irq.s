@@ -1,4 +1,4 @@
-// toyvmm guest —— 阶段 3b：中断驱动串口回显（GICv3 bring-up + 异常向量表）
+// minivm guest —— 阶段 3b：中断驱动串口回显（GICv3 bring-up + 异常向量表）
 //
 // 这是本阶段的主角：guest 自己完成一个 OS 内核要做的事——
 //   1. 安装异常向量表（VBAR_EL1，2KiB 对齐；我们跑在 EL1h，IRQ 入口在 0x280）

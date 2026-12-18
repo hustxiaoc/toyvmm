@@ -170,7 +170,7 @@ impl VirtioBlock {
         let sector = self.mem.read_u64(header.addr + 8)?;
         if self.requests < 8 {
             println!(
-                "[toyvmm][virtio-blk] parse: type={request_type}, sector={sector}, chain={:?}",
+                "[minivm][virtio-blk] parse: type={request_type}, sector={sector}, chain={:?}",
                 chain
             );
         }
@@ -217,7 +217,7 @@ impl VirtioBlock {
             })(),
             VIRTIO_BLK_T_FLUSH => self.disk.sync_data(),
             VIRTIO_BLK_T_GET_ID => {
-                let id = b"toyvmm-disk000000001"; // virtio-blk ID 的上限是 20 字节
+                let id = b"minivm-disk000000001"; // virtio-blk ID 的上限是 20 字节
                 let mut remaining = &id[..];
                 for d in data_descs {
                     if d.flags & VIRTQ_DESC_F_WRITE == 0 {
@@ -251,7 +251,7 @@ impl VirtioBlock {
         let teach_trace = self.requests < 8;
         if teach_trace {
             println!(
-                "[toyvmm][virtio-blk] notify: avail.idx={}, next_avail={}",
+                "[minivm][virtio-blk] notify: avail.idx={}, next_avail={}",
                 avail_idx, self.queue.next_avail
             );
         }
@@ -262,17 +262,17 @@ impl VirtioBlock {
                 .mem
                 .read_u16(self.queue.avail + 4 + u64::from(slot) * 2)?;
             if teach_trace {
-                println!("[toyvmm][virtio-blk] request: head={head}");
+                println!("[minivm][virtio-blk] request: head={head}");
             }
             let used_len = match self.execute_request(head) {
                 Ok(len) => len,
                 Err(e) => {
-                    eprintln!("[toyvmm][virtio-blk] request head={head} 失败: {e}");
+                    eprintln!("[minivm][virtio-blk] request head={head} 失败: {e}");
                     0
                 }
             };
             if teach_trace {
-                println!("[toyvmm][virtio-blk] complete: head={head}, used_len={used_len}");
+                println!("[minivm][virtio-blk] complete: head={head}, used_len={used_len}");
             }
             self.queue.add_used(&self.mem, head, used_len)?;
             self.queue.next_avail = self.queue.next_avail.wrapping_add(1);
@@ -328,7 +328,7 @@ impl VirtioBlock {
                 self.queue.ready = value == 1;
                 if self.queue.ready {
                     println!(
-                        "[toyvmm][virtio-blk] queue ready: size={}, desc=0x{:x}, avail=0x{:x}, used=0x{:x}",
+                        "[minivm][virtio-blk] queue ready: size={}, desc=0x{:x}, avail=0x{:x}, used=0x{:x}",
                         self.queue.size, self.queue.desc, self.queue.avail, self.queue.used
                     );
                 }
@@ -353,7 +353,7 @@ impl VirtioBlock {
             }
             REG_QUEUE_NOTIFY if value == 0 => {
                 if let Err(e) = self.process_queue() {
-                    eprintln!("[toyvmm][virtio-blk] 处理队列失败: {e}");
+                    eprintln!("[minivm][virtio-blk] 处理队列失败: {e}");
                 }
             }
             REG_INTERRUPT_ACK => {
@@ -367,7 +367,7 @@ impl VirtioBlock {
                 } else if value & 4 != 0 {
                     // DRIVER_OK，virtio 1.2 §2.1 status bit 2
                     println!(
-                        "[toyvmm][virtio-blk] driver ready, negotiated features=0x{:x}",
+                        "[minivm][virtio-blk] driver ready, negotiated features=0x{:x}",
                         self.driver_features
                     );
                 }
@@ -416,7 +416,7 @@ pub fn inject_pending_irq(
         // 前几笔请求保留电平变化教学日志；文件系统启动后会产生数百笔 I/O，继续逐笔
         // 打印只会淹没 guest 控制台，完整数量由退出时的统计汇总体现。
         if requests <= 8 {
-            println!("[toyvmm][virtio-blk] IRQ INTID {VIRTIO_BLK_SPI} -> {level}");
+            println!("[minivm][virtio-blk] IRQ INTID {VIRTIO_BLK_SPI} -> {level}");
         }
     }
     Ok(())
@@ -444,7 +444,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("toyvmm-virtio-{unique}.img"));
+        let path = std::env::temp_dir().join(format!("minivm-virtio-{unique}.img"));
         let disk = OpenOptions::new()
             .create_new(true)
             .read(true)

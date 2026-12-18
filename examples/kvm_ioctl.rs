@@ -10,8 +10,8 @@ use std::error::Error;
 use std::fs;
 use std::process::Command;
 
-const CHILD_FLAG: &str = "TOYVMM_IOCTL_CHILD";
-const TRACE_PATH: &str = "/tmp/toyvmm-ioctl-full.txt";
+const CHILD_FLAG: &str = "MINIVM_IOCTL_CHILD";
+const TRACE_PATH: &str = "/tmp/minivm-ioctl-full.txt";
 const KVM_CALLS: &[&str] = &[
     "KVM_CREATE_VM",
     "KVM_SET_USER_MEMORY_REGION",

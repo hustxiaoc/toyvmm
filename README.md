@@ -1,4 +1,4 @@
-# toyvmm
+# minivm
 
 一个**教学用**的极简 VMM（虚拟机监控器）：从第一性原理学习 KVM，逐阶段用 Rust 实现一个基于 KVM 的 microVM。目标平台 aarch64（ARM64 KVM）。
 
@@ -23,23 +23,23 @@
 ```bash
 cargo build            # 构建 VMM
 make -C guest          # 用 gas 汇编 guest 程序
-./target/debug/toyvmm guest/guest.bin
+./target/debug/minivm guest/guest.bin
 
 # 引导真实 Linux（--irq 创建 vGICv3，必须开启）
-./target/debug/toyvmm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
+./target/debug/minivm --kernel assets/kernel.img --initrd assets/initrd.cpio.gz --irq
 
 # 阶段 5：生成 ext4，挂载 /dev/vda 并 switch_root
 ./tools/mkrootfs.sh
-./target/debug/toyvmm --kernel assets/kernel.img \
+./target/debug/minivm --kernel assets/kernel.img \
   --initrd assets/initrd-rootfs.cpio.gz --disk assets/rootfs.ext4 --irq
 
 # 阶段 6：启动 4 个 vCPU（SMP 需要 --irq；默认 --smp 1）
-./target/debug/toyvmm --kernel assets/kernel.img \
+./target/debug/minivm --kernel assets/kernel.img \
   --initrd assets/initrd-rootfs.cpio.gz --disk assets/rootfs.ext4 --irq --smp 4
 ```
 
 裸机 guest 预期打印：`Hello, KVM! I am a guest running inside a VM.`
-Linux 模式预期看到 `ttyAMA0` 控制台就绪、`/init` 打印 `Hello from toyvmm! Linux has booted.`，10 秒后自动关机退出。
+Linux 模式预期看到 `ttyAMA0` 控制台就绪、`/init` 打印 `Hello from minivm! Linux has booted.`，10 秒后自动关机退出。
 阶段 5 模式预期看到 `virtio_blk ... [vda]`、`root=/dev/vda`，随后直接进入持久的交互式 shell。
 可执行 `uname -a`、`ls /`、读写文件等命令；完成后运行 `poweroff -f`，经 PSCI 干净关机。
 阶段 6 模式预期看到 `smp: Brought up 1 node, 4 CPUs`，shell 中 `nproc` 输出 4；
@@ -62,9 +62,9 @@ cargo run --example pl011_irq_level
 # Linux / GIC / FDT 观察入口
 cargo run --example linux_irq
 cargo run --example gicstate
-cargo run --example fdtdump > /tmp/toyvmm.dtb
-cargo run --example fdtdump -- --smp 4 > /tmp/toyvmm-smp4.dtb
-dtc -I dtb -O dts /tmp/toyvmm-smp4.dtb
+cargo run --example fdtdump > /tmp/minivm.dtb
+cargo run --example fdtdump -- --smp 4 > /tmp/minivm-smp4.dtb
+dtc -I dtb -O dts /tmp/minivm-smp4.dtb
 ```
 
 ## 目录结构

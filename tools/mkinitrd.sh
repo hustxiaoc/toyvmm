@@ -31,7 +31,7 @@ mknod "$TMP/dev/console" c 5 1 2>/dev/null || true
 # /init：PID 1。挂载伪文件系统，打印横幅，10 秒后通过 sysrq 走 PSCI SYSTEM_OFF 关机。
 cat > "$TMP/init" <<'INIT'
 #!/bin/sh
-# toyvmm 教学 initramfs 的 PID 1
+# minivm 教学 initramfs 的 PID 1
 mount -t proc     proc  /proc
 mount -t sysfs    sysfs /sys
 mount -t devtmpfs dev   /dev 2>/dev/null || true
@@ -43,7 +43,7 @@ if [ -e /dev/console ]; then
 fi
 echo ""
 echo "========================================"
-echo "  Hello from toyvmm! Linux has booted."
+echo "  Hello from minivm! Linux has booted."
 echo "  $(uname -sr) on $(uname -m)"
 echo "  Try: cat /proc/cpuinfo | head -5"
 echo "  Try: echo wow, a real kernel"

@@ -1,8 +1,8 @@
-# toyvmm 一页架构总结
+# minivm 一页架构总结
 
-toyvmm 的本质是每颗 guest CPU 各一条循环：让 guest CPU 在 KVM 中直接运行，遇到用户态设备地址时退出，由 Rust
+minivm 的本质是每颗 guest CPU 各一条循环：让 guest CPU 在 KVM 中直接运行，遇到用户态设备地址时退出，由 Rust
 模拟设备，再继续运行。KVM 负责“必须靠内核/硬件才能高效且正确完成”的 CPU、内存映射、vGIC
-和 timer；toyvmm 负责“机器长什么样”和“设备做什么”的策略。
+和 timer；minivm 负责“机器长什么样”和“设备做什么”的策略。
 
 ```text
                  ┌──────────── guest ────────────┐
@@ -16,7 +16,7 @@ toyvmm 的本质是每颗 guest CPU 各一条循环：让 guest CPU 在 KVM 中�
                          │ KVM_RUN      │ KVM_EXIT_MMIO
                          │ 每核一线程    │
 ┌────────────────────────▼──────────────▼─────────────────────┐
-│ toyvmm                                                    │
+│ minivm                                                    │
 │ 机器：RAM layout + MPIDR + vCPU registers + FDT + PSCI    │
 │ 总线：GPA range -> MmioDevice（注册后只读）                 │
 │ 设备：PL011；virtio-blk；virtio-net worker + TAP           │
@@ -46,5 +46,5 @@ toy 之所以仍然是 toy，不在于“少几个设备”，而在于生产边
 - **可观测性**：只有教学日志和计数，没有 metrics、结构化日志、错误分类和故障注入；
 - **兼容与测试**：只针对 Linux aarch64、一个单队列块盘，SMP 教学上限 32 vCPU；缺规范矩阵、模糊测试和长期回归。
 
-因此最合适的理解是：toyvmm 已经贯通 microVM 的完整因果链，而 Firecracker 把同一条链做成了
+因此最合适的理解是：minivm 已经贯通 microVM 的完整因果链，而 Firecracker 把同一条链做成了
 可隔离、可限流、可快照、可运维、能承受恶意 guest 的产品。

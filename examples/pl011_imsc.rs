@@ -3,8 +3,8 @@
 //! 运行：cargo run --example pl011_imsc
 //! 本实验直接调用真实 Pl011 设备模型，不启动 KVM，便于逐行对照状态变化。
 
-use toyvmm::bus::MmioDevice;
-use toyvmm::serial::{Pl011, PL011_SPI};
+use minivm::bus::MmioDevice;
+use minivm::serial::{Pl011, PL011_SPI};
 
 const UARTIMSC: u64 = 0x38;
 const UARTRIS: u64 = 0x3c;

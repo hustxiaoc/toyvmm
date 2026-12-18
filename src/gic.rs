@@ -44,7 +44,7 @@ pub fn create_gicv3(vm: &VmFd) -> Result<DeviceFd, kvm_ioctls::Error> {
         flags: 0,
     };
     let gic = vm.create_device(&mut gic_spec)?;
-    println!("[toyvmm] vGICv3 device created");
+    println!("[minivm] vGICv3 device created");
 
     // 第 2 步：KVM_SET_DEVICE_ATTR，组 KVM_DEV_ARM_VGIC_GRP_ADDR ——
     // 声明 distributor 的 guest 物理地址。
@@ -63,7 +63,7 @@ pub fn create_gicv3(vm: &VmFd) -> Result<DeviceFd, kvm_ioctls::Error> {
         flags: 0,
     };
     gic.set_device_attr(&attr)?;
-    println!("[toyvmm] vGIC: {NR_IRQS} interrupts, dist @0x{GICD_BASE:08x}, redist @0x{GICR_BASE:08x}");
+    println!("[minivm] vGIC: {NR_IRQS} interrupts, dist @0x{GICD_BASE:08x}, redist @0x{GICR_BASE:08x}");
 
     // 第 4 步：组 KVM_DEV_ARM_VGIC_GRP_CTRL + KVM_DEV_ARM_VGIC_CTRL_INIT ——
     // 内核此时校验（有 vCPU 吗？地址对齐吗？）并激活 vGIC。
@@ -76,7 +76,7 @@ pub fn create_gicv3(vm: &VmFd) -> Result<DeviceFd, kvm_ioctls::Error> {
         flags: 0,
     };
     gic.set_device_attr(&attr)?;
-    println!("[toyvmm] vGIC initialized");
+    println!("[minivm] vGIC initialized");
 
     Ok(gic)
 }

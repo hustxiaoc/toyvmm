@@ -1,6 +1,6 @@
 # 阶段 5：virtio-mmio 块设备与 ext4 根文件系统
 
-本阶段把 toyvmm 从“能启动内核的程序”补成一台最小但完整的 microVM：Linux 通过
+本阶段把 minivm 从“能启动内核的程序”补成一台最小但完整的 microVM：Linux 通过
 virtio-mmio 发现块设备，把 guest RAM 中的请求描述符交给 VMM，VMM 读写宿主机上的
 ext4 镜像，再用 GIC 中断通知完成。最终 `/init` 挂载 `/dev/vda` 并 `switch_root`，真正的
 PID 1、程序和持久数据都来自块盘。
@@ -46,7 +46,7 @@ Linux IRQ handler <───────────┘
 ### 1.3 为什么需要 Release/Acquire 顺序
 
 driver 必须先写完整 descriptor，再推进 `avail.idx`；device 必须先写 used element，再推进
-`used.idx`。另一方把 idx 当成“此前内容已经就绪”的发布标志。即使当前 toyvmm 只有一个 vCPU、
+`used.idx`。另一方把 idx 当成“此前内容已经就绪”的发布标志。即使当前 minivm 只有一个 vCPU、
 一个 VMM 线程，编译器和 CPU 仍可能重排普通内存访问，因此代码在消费 avail 前用 Acquire、发布
 used.idx 前用 Release。生产实现还必须处理多队列、多线程和 EVENT_IDX。
 
@@ -127,7 +127,7 @@ write-zeroes、IOMMU 或恶意 guest 的资源配额。不要把它当作多租�
 
 # 构建并启动；--irq 是 timer、串口和 virtio-blk 完成通知的必要条件
 cargo build
-./target/debug/toyvmm \
+./target/debug/minivm \
   --kernel assets/kernel.img \
   --initrd assets/initrd-rootfs.cpio.gz \
   --disk assets/rootfs.ext4 \
@@ -137,8 +137,8 @@ cargo build
 2026-12-10 在 Linux aarch64、`/dev/kvm` 环境实测的关键输出：
 
 ```text
-[toyvmm] virtio-blk: assets/rootfs.ext4 (64 MiB) at MMIO 0x0a000000, SPI34
-[toyvmm][virtio-blk] queue ready: size=128, desc=..., avail=..., used=...
+[minivm] virtio-blk: assets/rootfs.ext4 (64 MiB) at MMIO 0x0a000000, SPI34
+[minivm][virtio-blk] queue ready: size=128, desc=..., avail=..., used=...
 virtio_blk virtio0: [vda] 131072 512-byte logical blocks (67.1 MB/64.0 MiB)
 [initramfs] /dev/vda mounted; executing switch_root
   Phase 5 OK: root switched to virtio-blk ext4
@@ -148,8 +148,8 @@ virtio_blk virtio0: [vda] 131072 512-byte logical blocks (67.1 MB/64.0 MiB)
 ~ #
 [用户可以在这里持续执行命令]
 ~ # poweroff -f
-[toyvmm] guest system event (reason=1) —— Linux powered off
-[toyvmm] virtio-blk stats: requests=..., read=... KiB, written=... KiB
+[minivm] guest system event (reason=1) —— Linux powered off
+[minivm] virtio-blk stats: requests=..., read=... KiB, written=... KiB
 ```
 
 `rcS` 返回后 BusyBox init 根据 `/etc/inittab` 启动
@@ -191,7 +191,7 @@ cargo test --all-targets
 
 ## 5. 调试复盘
 
-1. **旧二进制假阴性**：`cargo check` 不更新 `target/debug/toyvmm`，第一次运行仍是阶段 4 二进制，
+1. **旧二进制假阴性**：`cargo check` 不更新 `target/debug/minivm`，第一次运行仍是阶段 4 二进制，
    FDT 中没有 virtio 节点。实机验证前必须 `cargo build`。
 2. **触发类型错误**：最初声明 edge-rising，vGIC 报 `Setting trigger mode 1 ... failed`。设备的
    interrupt status 保持到 ACK，本质是 level-high，FDT 必须写 4。
@@ -243,7 +243,7 @@ VMM 也会完成首个 sector 请求，但 Linux 卡住：生产者和消费者�
 
 ## 7. 与 Firecracker 生产实现对照
 
-| 关注点 | toyvmm | Firecracker |
+| 关注点 | minivm | Firecracker |
 |---|---|---|
 | MMIO transport | `src/virtio_blk.rs:471-559` 同模块直接匹配寄存器 | `src/vmm/src/devices/virtio/transport/mmio.rs` 的 `MmioTransport`，独立于具体设备 |
 | 队列 | 一个 `Queue`，手写 GPA 访问 | `src/vmm/src/devices/virtio/queue.rs`，完整校验、EVENT_IDX、状态持久化 |

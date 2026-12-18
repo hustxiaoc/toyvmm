@@ -17,7 +17,7 @@
 ## 2. 全链路心智模型
 
 ```
-宿主机用户态（我们的 toyvmm）          内核（KVM）                 guest 世界
+宿主机用户态（我们的 minivm）          内核（KVM）                 guest 世界
 ────────────────────────────  ─────────────────────  ─────────────────────────
 Kvm::new()  ───────────────▶  open /dev/kvm
                               KVM_GET_API_VERSION=12
@@ -96,29 +96,29 @@ PC 的**字节**偏移是 256，但 ID 低 16 位要的是 **字**偏移：256/4
 ## 4. 构建与运行
 
 ```bash
-# 在 toyvmm 项目根目录（本文件所在仓库）下：
+# 在 minivm 项目根目录（本文件所在仓库）下：
 cargo build                      # 构建 VMM（首次会拉 kvm-ioctls/kvm-bindings/libc）
 make -C guest                    # 汇编 guest.s → guest.bin
-./target/debug/toyvmm guest/guest.bin
+./target/debug/minivm guest/guest.bin
 ```
 
 预期输出：
 
 ```
-[toyvmm] /dev/kvm opened, API version 12
-[toyvmm] VM created
-[toyvmm] guest RAM: 128 MiB at GPA 0x40000000
-[toyvmm] loaded guest/guest.bin (96 bytes) at GPA 0x40080000
-[toyvmm] vCPU 0 created
-[toyvmm] vCPU initialized (target = 5)
-[toyvmm] entry: PC = 0x40080000, SP = 0x41000000
-[toyvmm] === entering guest ===
+[minivm] /dev/kvm opened, API version 12
+[minivm] VM created
+[minivm] guest RAM: 128 MiB at GPA 0x40000000
+[minivm] loaded guest/guest.bin (96 bytes) at GPA 0x40080000
+[minivm] vCPU 0 created
+[minivm] vCPU initialized (target = 5)
+[minivm] entry: PC = 0x40080000, SP = 0x41000000
+[minivm] === entering guest ===
 Hello, KVM! I am a guest running inside a VM.
-[toyvmm] guest requested shutdown (magic value)
-[toyvmm] === guest exited, total MMIO writes: 47 ===
+[minivm] guest requested shutdown (magic value)
+[minivm] === guest exited, total MMIO writes: 47 ===
 ```
 
-环境备注：本机 `~/.cargo/config.toml` 把 target-dir 全局重定向到 `build/cargo_target`（firecracker 主仓库用），toyvmm 内已用 `.cargo/config.toml` 覆盖回项目内 `target/`。
+环境备注：本机 `~/.cargo/config.toml` 把 target-dir 全局重定向到 `build/cargo_target`（firecracker 主仓库用），minivm 内已用 `.cargo/config.toml` 覆盖回项目内 `target/`。
 
 ## 5. 动手实验（至少做两个）
 
@@ -129,7 +129,7 @@ Hello, KVM! I am a guest running inside a VM.
 
 ## 6. 对照 firecracker
 
-| 我们的 toyvmm | firecracker 对应物 | 差异说明 |
+| 我们的 minivm | firecracker 对应物 | 差异说明 |
 |---|---|---|
 | `main.rs` 第 0–4 步 | `src/vmm/src/vstate/vm.rs`（`Vm::new`） | 生产版多了 dirty-page tracking、内存快照协作 |
 | 第 6–7 步设寄存器 | `src/vmm/src/arch/aarch64/regs.rs` | 生产版把 regs/pstate/sp 封装成 `setup_boot_regs`，还有 SVE/特性探测 |

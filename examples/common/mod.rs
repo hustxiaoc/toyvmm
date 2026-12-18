@@ -13,9 +13,9 @@ use kvm_bindings::{
     kvm_userspace_memory_region, kvm_vcpu_init, KVM_REG_ARM64, KVM_REG_ARM_CORE, KVM_REG_SIZE_U64,
 };
 use kvm_ioctls::{Kvm, VcpuExit};
-use toyvmm::bus::Bus;
-use toyvmm::serial::{Pl011, PL011_MMIO_BASE};
-use toyvmm::term::{InputPump, RawModeGuard};
+use minivm::bus::Bus;
+use minivm::serial::{Pl011, PL011_MMIO_BASE};
+use minivm::term::{InputPump, RawModeGuard};
 
 const GUEST_RAM_START: u64 = 0x4000_0000;
 const GUEST_RAM_SIZE: usize = 128 * 1024 * 1024;
@@ -43,7 +43,7 @@ fn access_name(direction: &str, addr: u64) -> String {
 /// 运行轮询 guest。trace=true 时打印除 UARTFR 外的 PL011 MMIO 访问。
 pub fn run_poll_guest(image_path: &str, trace: bool) -> Result<(), Box<dyn Error>> {
     let _raw = RawModeGuard::new();
-    toyvmm::term::install_sigusr1()?;
+    minivm::term::install_sigusr1()?;
     let input = InputPump::start();
 
     let kvm = Kvm::new()?;

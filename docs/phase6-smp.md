@@ -63,7 +63,7 @@ CPU。单纯把 FDT 中的 `cpu@0` 复制成 `cpu@0..3` 不够，因为那会只
 CPU0 的 PC、SP、PSTATE 和 x0 仍按阶段 4 设置：PC 为 Image 入口，x0 为 DTB GPA。
 次要 vCPU 不设置这些入口寄存器，而是先阻塞在 KVM 内。Linux 完成早期初始化后发出
 PSCI `CPU_ON(target_mpidr, entry_point, context_id)`，**KVM 在内核中完成目标 vCPU
-的上下文设置与唤醒**，不需要 toyvmm 自己解析 HVC 参数或伪造启动入口。
+的上下文设置与唤醒**，不需要 minivm 自己解析 HVC 参数或伪造启动入口。
 
 这与阶段 4 的 `SYSTEM_OFF` 不同：关机由 KVM 转成 `KVM_EXIT_SYSTEM_EVENT` 告知用户态；
 正常的 `CPU_ON/CPU_OFF` 由 KVM 在内核处理，VMM 不需要新增一种退出分支。
@@ -91,7 +91,7 @@ KVM 寄存器 ID 的拼位规则来自 `arch/arm64/include/uapi/asm/kvm.h` 的
 
 | 机制 | 本阶段作用 | 关键参数与约束 |
 |---|---|---|
-| `KVM_CHECK_EXTENSION(KVM_CAP_MAX_VCPUS)` | 查询宿主允许的 vCPU 上限 | toyvmm 另设教学上限 32；两者取较小约束 |
+| `KVM_CHECK_EXTENSION(KVM_CAP_MAX_VCPUS)` | 查询宿主允许的 vCPU 上限 | minivm 另设教学上限 32；两者取较小约束 |
 | `KVM_CREATE_VCPU` | 创建一个独立执行上下文 | `id = 0..N-1`；必须在 vGIC 初始化前全部创建 |
 | `KVM_ARM_PREFERRED_TARGET` | 取得宿主推荐的 vCPU 目标模板 | 写入 `kvm_vcpu_init` |
 | `KVM_ARM_VCPU_INIT` | 初始化每个 vCPU | 所有核开 PSCI_0_2；次要核额外开 POWER_OFF |
@@ -150,7 +150,7 @@ KVM 寄存器 ID 的拼位规则来自 `arch/arm64/include/uapi/asm/kvm.h` 的
 `run_vcpu(id, ...)` 是每核自己的退出处理循环。只有 vCPU0 接收 `Option<&InputPump>`，
 所以终端输入仍由主线程统一送入串口；其他线程传 `None`。
 
-`src/linux.rs:459-493` 为次要 vCPU 创建命名线程 `toyvmm-vcpuN`。线程返回错误、
+`src/linux.rs:459-493` 为次要 vCPU 创建命名线程 `minivm-vcpuN`。线程返回错误、
 收到系统事件或 panic 时都会请求整机停止。主线程运行 vCPU0，之后 join 所有工作线程，
 收集第一个错误；不会在某个次要线程失败后仍让 VM 永远运行。
 
@@ -197,9 +197,9 @@ test result: ok. 3 passed; 0 failed
 ### 5.2 反编译 4 vCPU 的 FDT
 
 ```bash
-cargo run --example fdtdump -- --smp 4 > /tmp/toyvmm-smp4.dtb
-dtc -I dtb -O dts /tmp/toyvmm-smp4.dtb > /tmp/toyvmm-smp4.dts
-less /tmp/toyvmm-smp4.dts
+cargo run --example fdtdump -- --smp 4 > /tmp/minivm-smp4.dtb
+dtc -I dtb -O dts /tmp/minivm-smp4.dtb > /tmp/minivm-smp4.dts
+less /tmp/minivm-smp4.dts
 ```
 
 应看到 `cpu@0` 到 `cpu@3`，`reg` 分别为 0 到 3；GIC 节点为：
@@ -214,7 +214,7 @@ reg = <0x00 0x8000000 0x00 0x10000
 ### 5.3 启动 4 vCPU 的真实 Linux
 
 ```bash
-./target/debug/toyvmm \
+./target/debug/minivm \
   --kernel assets/kernel.img \
   --initrd assets/initrd-rootfs.cpio.gz \
   --disk assets/rootfs.ext4 --irq --smp 4
@@ -223,10 +223,10 @@ reg = <0x00 0x8000000 0x00 0x10000
 启动日志应包含：
 
 ```text
-[toyvmm] vCPU0: MPIDR_EL1=0x0000000080000000
-[toyvmm] vCPU1: MPIDR_EL1=0x0000000080000001
-[toyvmm] vCPU2: MPIDR_EL1=0x0000000080000002
-[toyvmm] vCPU3: MPIDR_EL1=0x0000000080000003
+[minivm] vCPU0: MPIDR_EL1=0x0000000080000000
+[minivm] vCPU1: MPIDR_EL1=0x0000000080000001
+[minivm] vCPU2: MPIDR_EL1=0x0000000080000002
+[minivm] vCPU3: MPIDR_EL1=0x0000000080000003
 GICv3: CPU1: found redistributor 1 region 0:0x00000000080c0000
 CPU3: Booted secondary processor 0x0000000003 [0x610f0000]
 smp: Brought up 1 node, 4 CPUs
@@ -317,7 +317,7 @@ Vec<(u64, u64, Rc<RefCell<dyn MmioDevice>>)>
 
 以下路径均相对于 `/Users/bytedance/firecracker`：
 
-| toyvmm | Firecracker | 对照重点 |
+| minivm | Firecracker | 对照重点 |
 |---|---|---|
 | `src/linux.rs:342-363` | `src/vmm/src/arch/aarch64/vcpu.rs` 的 `KvmVcpu::new/default_kvi` | 生产实现同样给次要 vCPU 加 `KVM_ARM_VCPU_POWER_OFF`，并统一启用 PSCI v0.2 |
 | `src/linux.rs:357-361` | 同文件的 `get_mpidr` | 都通过 `KVM_GET_ONE_REG` 读取真实 MPIDR |

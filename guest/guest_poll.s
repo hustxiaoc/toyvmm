@@ -1,4 +1,4 @@
-// toyvmm guest —— 阶段 3a：轮询式串口回显
+// minivm guest —— 阶段 3a：轮询式串口回显
 //
 // 流程：打印 banner → 轮询 UARTFR 的 RXFE 位 → 有数据则读 UARTDR，
 //       原样写回（VMM 侧打印 = 回显）→ 收到 'q' 写关机寄存器。

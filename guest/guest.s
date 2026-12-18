@@ -1,4 +1,4 @@
-// toyvmm guest —— 阶段 2：最小的 guest 程序
+// minivm guest —— 阶段 2：最小的 guest 程序
 //
 // 教学目标：证明"VMM + KVM"可以运行一段不受信任的裸机代码。
 // guest 做的事只有两件：

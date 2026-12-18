@@ -166,7 +166,7 @@ impl VirtioNet {
                     None
                 };
                 println!(
-                    "[toyvmm][virtio-net] RX drop: no buffer (ready={}, size={}, avail.idx={avail:?}, next_avail={})",
+                    "[minivm][virtio-net] RX drop: no buffer (ready={}, size={}, avail.idx={avail:?}, next_avail={})",
                     q.ready, q.size, q.next_avail
                 );
             }
@@ -244,7 +244,7 @@ impl VirtioNet {
                 if let Some(q) = self.queue_mut() {
                     q.ready = value == 1;
                     if q.ready {
-                        println!("[toyvmm][virtio-net] queue{sel} ready: size={}, desc=0x{:x}, avail=0x{:x}, used=0x{:x}", q.size, q.desc, q.avail, q.used);
+                        println!("[minivm][virtio-net] queue{sel} ready: size={}, desc=0x{:x}, avail=0x{:x}, used=0x{:x}", q.size, q.desc, q.avail, q.used);
                     }
                 }
             }
@@ -287,7 +287,7 @@ impl VirtioNet {
                     self.reset();
                 } else if value & 4 != 0 {
                     println!(
-                        "[toyvmm][virtio-net] driver ready, negotiated features=0x{:x}",
+                        "[minivm][virtio-net] driver ready, negotiated features=0x{:x}",
                         self.driver_features
                     );
                 }
@@ -363,7 +363,7 @@ impl NetRuntime {
         let worker_irq = irq_evt.try_clone()?;
         let worker_stop = stop_evt.try_clone()?;
         let worker = thread::Builder::new()
-            .name("toyvmm-net".into())
+            .name("minivm-net".into())
             .spawn(move || run_worker(net, &mut tap, worker_kick, worker_irq, worker_stop))?;
         Ok(Self {
             kick_evt,
@@ -392,7 +392,7 @@ impl NetRuntime {
 impl Drop for NetRuntime {
     fn drop(&mut self) {
         if let Err(e) = self.shutdown() {
-            eprintln!("[toyvmm][virtio-net] 停止 worker 失败: {e}");
+            eprintln!("[minivm][virtio-net] 停止 worker 失败: {e}");
         }
     }
 }

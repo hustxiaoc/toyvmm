@@ -5,7 +5,7 @@
 > - `guest/guest_poll.bin`（轮询回显，**完全工作**）、`guest/guest_irq.bin`（中断回显，代码正确）、`guest/guest_timer.bin`（定时器中断，代码正确）
 > - `examples/gicstate.rs`、`examples/irqsolo.rs`（VGIC 寄存器观测/注入实验工具）
 >
-> 运行方式：`./target/debug/toyvmm guest/guest_poll.bin`（轮询）、`... --irq`（中断模式）
+> 运行方式：`./target/debug/minivm guest/guest_poll.bin`（轮询）、`... --irq`（中断模式）
 
 ---
 
@@ -74,10 +74,10 @@ KVM_CREATE_DEVICE(KVM_DEV_TYPE_ARM_VGIC_V3)     ← 创建
 
 ```bash
 cargo build && make -C guest
-./target/debug/toyvmm guest/guest_poll.bin        # 轮询回显（完全可用）
-./target/debug/toyvmm guest/guest.bin             # 阶段 2 回归
-printf 'hiq' | ./target/debug/toyvmm guest/guest_poll.bin   # 管道喂输入
-./target/debug/toyvmm guest/guest_irq.bin --irq   # 中断模式（见 §5 环境限制）
+./target/debug/minivm guest/guest_poll.bin        # 轮询回显（完全可用）
+./target/debug/minivm guest/guest.bin             # 阶段 2 回归
+printf 'hiq' | ./target/debug/minivm guest/guest_poll.bin   # 管道喂输入
+./target/debug/minivm guest/guest_irq.bin --irq   # 中断模式（见 §5 环境限制）
 ```
 
 轮询模式实测：banner 后输入 `hiq` → 回显 `hi` → 干净退出，统计 `MMIO ops 8098, TX chars 52`。
@@ -96,7 +96,7 @@ printf 'hiq' | ./target/debug/toyvmm guest/guest_poll.bin   # 管道喂输入
 | 电平状态机 | `cargo run --example pl011_irq_level` | 高电平保持、读空 RX 后拉低 |
 | Linux 中断 | `cargo run --example linux_irq` | guest 的 `/proc/interrupts`、`ttyAMA0` |
 | vGIC 状态 | `cargo run --example gicstate` | pending/active、使能、路由和触发方式 |
-| FDT 反编译 | `cargo run --example fdtdump > /tmp/toyvmm.dtb && dtc -I dtb -O dts /tmp/toyvmm.dtb` | `reg`、`<0 1 4>` 中断三元组 |
+| FDT 反编译 | `cargo run --example fdtdump > /tmp/minivm.dtb && dtc -I dtb -O dts /tmp/minivm.dtb` | `reg`、`<0 1 4>` 中断三元组 |
 
 `mmio_poll` 使用真实 KVM 和 `guest/guest_poll.bin`。延迟一秒输入时，guest 会在
 `guest/guest_poll.s:22-24` 空轮询 `UARTFR`；退出时按方向和偏移打印计数，因此能看到
@@ -113,8 +113,8 @@ cat /tmp/pl011.trace
 预期看到读 `DR(0x00)` 取走 `a`、写 `DR` 回显、最后写教学关机偏移 `0x10`。
 
 `kvm_ioctl` 的父进程通过 `strace -f -e trace=ioctl` 启动自身子进程；只有带
-`TOYVMM_IOCTL_CHILD=1` 的子进程运行 VM，避免递归。退出后分别统计 `KVM_RUN`、内存注册、
-vCPU 初始化等调用次数，完整跟踪保存在 `/tmp/toyvmm-ioctl-full.txt`。把它与
+`MINIVM_IOCTL_CHILD=1` 的子进程运行 VM，避免递归。退出后分别统计 `KVM_RUN`、内存注册、
+vCPU 初始化等调用次数，完整跟踪保存在 `/tmp/minivm-ioctl-full.txt`。把它与
 `examples/common/mod.rs` 的 KVM 调用点逐行对照。
 
 `pl011_imsc` 和 `pl011_irq_level` 直接调用 `src/serial.rs` 的同一个 `Pl011` 类型，
